@@ -1,0 +1,36 @@
+# HarmonyOS / DevEco Studio
+.idea/
+.hvigor/
+oh_modules/
+**/oh_modules/
+**/node_modules/
+**/build/
+**/.preview/
+**/.cxx/
+local.properties
+*.hap
+*.app
+*.har
+*.hsp
+
+# 签名与发布材料（绝不提交）
+*.p12
+*.p7b
+*.cer
+*.jks
+*.keystore
+*.pem
+*.key
+**/signingConfigs/**
+**/material/
+
+# 环境与凭据
+.env
+.env.*
+!.env.example
+*.local
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.swp
