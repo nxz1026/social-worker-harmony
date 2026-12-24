@@ -65,7 +65,7 @@ x-token: <session-token>
   "username": "...",
   "real_name": "...",
   "role": "editor",
-  "projects": {"惠民社区保障资金项目": "write"}
+  "projects": {"A社区保障资金项目": "write"}
 }
 ```
 
@@ -157,7 +157,7 @@ POST /sw-api/api/projects/{name}/activities/{dirname}/field-notes
 x-token: <session>
 Content-Type: application/json
 
-{"text":"今天实到 32 位居民，张阿姨反馈剪纸活动很解压","source":"web","tag":"现场"}
+{"text":"今天实到 32 位居民，居民A反馈剪纸活动很解压","source":"web","tag":"现场"}
 ```
 
 返回 `{"ok":true,"note":{...}}`。
