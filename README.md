@@ -6,6 +6,14 @@
 - 客户端仓库：`https://github.com/nxz1026/social-worker-harmony`
 - 当前状态：**MVP 工程骨架与核心页面已落地，待 Windows DevEco Studio 真机签名联调与内部测试**
 
+> [!WARNING]
+> **接口代差待办（v6 → v7 迁移清单）**：当前 `entry/src/main/ets/common/ApiClient.ets` 仍调用旧版 v6 路由（`/api/dashboard`、`/api/projects/{p}/activities`、`/api/projects/{p}/activities/{a}/field-notes`、`/api/sw/photos/upload`）。上真机联调前请按以下顺序对齐服务端 `/api/v7/*`：
+> 1. `/api/dashboard` → `/api/v7/dashboard`
+> 2. `/api/projects/{p}/activities` → `/api/v7/projects/{project_id}/units`
+> 3. `/api/projects/{p}/activities/{a}/field-notes` → `/api/v7/units/{unit_id}/notes`
+> 4. `/api/sw/photos/upload` → `/api/v7/units/{unit_id}/inbox`（multipart 上传自动 OCR 分拣）
+> 5. 同步适配 DTO 字段与 `unit_id` / `project_id` 主键（并保留 `/api/copilot/*`、`/api/people/*`、`/api/client/*` 复用）。
+
 ## 核心功能
 
 1. **极简登录 + 30 天长效会话**：登录请求携带 `client_type: "harmony"`，服务端签发 30 天滑动续期会话（退出或禁用账号立即吊销）。
