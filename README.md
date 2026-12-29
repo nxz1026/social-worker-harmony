@@ -1,5 +1,8 @@
 # social-worker-harmony · 社工工作台鸿蒙室外采集端（v0.2.0）
 
+> [!NOTE]
+> **维护态 / 冻结说明（2026-12-29）**：移动端室外采集主线已统一收敛至 `social-worker` 的 **Web / PWA 移动端（`/app/#/m/*`）**。本仓暂冻结业务 UI 同步迭代，并已关闭后台事件轮询以避免抢消费桌面端督导通知。仅当未来存在纯血鸿蒙政企硬合同时，再按纯原生硬件采集插件方向重启。
+
 面向一线社工外勤场景的 **HarmonyOS Stage Model（API 12+）** 原生采集器：聚焦 **「室外活动采集 + 活动待办 + 居民走访」** 3 大核心场景，全量对接 `social-worker` **v7** 服务端 API（`/api/v7/*`），不再内置 ArkWeb 重页面或 AI 助手。
 
 - 上游业务仓库：`social-worker`（`https://shegong.me/sw-api`）

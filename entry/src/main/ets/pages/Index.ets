@@ -2,8 +2,6 @@ import { router, promptAction } from '@kit.ArkUI';
 import { ApiClient } from '../common/ApiClient';
 import { AppConfig } from '../common/AppConfig';
 import { OfflineQueue } from '../common/OfflineQueue';
-import { TelemetryService } from '../common/TelemetryService';
-import { ClientEvent } from '../common/Models';
 import { FieldTab } from '../components/FieldTab';
 import { DashboardTab } from '../components/DashboardTab';
 import { PeopleTab } from '../components/PeopleTab';
@@ -27,17 +25,9 @@ struct Index {
     if (AppConfig.getInstance().isContextStale()) {
       promptAction.showToast({ message: '距上次操作已超 4 小时，请在「现场采」确认当前活动' });
     }
-
-    TelemetryService.getInstance().startPolling((events: ClientEvent[]) => {
-      const first = events[0];
-      if (first) {
-        promptAction.showToast({ message: `${first.title}: ${first.body}` });
-      }
-    });
   }
 
   aboutToDisappear(): void {
-    TelemetryService.getInstance().stopPolling();
     ApiClient.getInstance().setUnauthorizedHandler(null);
   }
 
