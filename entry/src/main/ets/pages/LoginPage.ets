@@ -44,10 +44,10 @@ struct LoginPage {
         Text('社工工作台')
           .fontSize(30)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#1D6F5E')
-        Text('外勤现场 · 居民走访 · 随身 AI 助手')
+          .fontColor('#2F7D6D')
+        Text('室外活动采集 · 居民走访')
           .fontSize(15)
-          .fontColor('#5B6570')
+          .fontColor('#6C726D')
       }
       .alignItems(HorizontalAlign.Center)
       .width('100%')
@@ -58,6 +58,7 @@ struct LoginPage {
           .fontSize(16)
           .borderRadius(12)
           .backgroundColor('#FFFFFF')
+          .fontColor('#222926')
           .onChange((val: string) => {
             this.username = val;
           })
@@ -68,6 +69,7 @@ struct LoginPage {
           .fontSize(16)
           .borderRadius(12)
           .backgroundColor('#FFFFFF')
+          .fontColor('#222926')
           .onChange((val: string) => {
             this.password = val;
           })
@@ -75,7 +77,7 @@ struct LoginPage {
         if (this.errMsg.length > 0) {
           Text(this.errMsg)
             .fontSize(14)
-            .fontColor('#C93A3A')
+            .fontColor('#BC434D')
             .width('100%')
         }
 
@@ -85,15 +87,16 @@ struct LoginPage {
           .fontSize(17)
           .fontWeight(FontWeight.Medium)
           .borderRadius(12)
-          .backgroundColor('#1D6F5E')
+          .backgroundColor('#2F7D6D')
+          .fontColor('#FFFFFF')
           .enabled(!this.loading)
           .onClick(() => {
             this.doLogin();
           })
 
-        Text('登录后保持 30 天免重复登录，可随时在「我的」中退出。')
+        Text('登录后保持 30 天免重复登录，可随时在「活动待办 · 我的」中退出。')
           .fontSize(13)
-          .fontColor('#7A848E')
+          .fontColor('#6C726D')
           .textAlign(TextAlign.Center)
           .width('100%')
       }
@@ -103,7 +106,7 @@ struct LoginPage {
       Column({ space: 8 }) {
         Text(this.showServerConfig ? '收起服务器设置 ▲' : '切换服务器地址 ▼')
           .fontSize(14)
-          .fontColor('#1D6F5E')
+          .fontColor('#2F7D6D')
           .onClick(() => {
             this.showServerConfig = !this.showServerConfig;
           })
@@ -114,6 +117,7 @@ struct LoginPage {
             .fontSize(14)
             .borderRadius(10)
             .backgroundColor('#FFFFFF')
+            .fontColor('#222926')
             .onChange((val: string) => {
               this.serverUrl = val;
             })
@@ -126,6 +130,6 @@ struct LoginPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F4F6F8')
+    .backgroundColor('#F9F7F3')
   }
 }

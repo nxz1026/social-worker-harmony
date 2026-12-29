@@ -2,11 +2,17 @@ import { router, promptAction } from '@kit.ArkUI';
 import { ApiClient } from '../common/ApiClient';
 import { AppConfig } from '../common/AppConfig';
 import { OfflineQueue } from '../common/OfflineQueue';
-import { DashboardData, DashboardTodo } from '../common/Models';
+import { DashboardData, DashboardTodo, ServiceUnit } from '../common/Models';
 
 @Component
 export struct DashboardTab {
+  @Link activeProjectId: string;
+  @Link activeProjectName: string;
+  @Link activeUnitId: string;
+  @Link activeUnitTitle: string;
+  @Link currentTabIndex: number;
   @Link pendingCount: number;
+
   @State dashboard: DashboardData = {};
   @State loading: boolean = false;
 
@@ -27,11 +33,24 @@ export struct DashboardTab {
     }
   }
 
-  private openInWeb(title: string, hashPath: string): void {
-    router.pushUrl({
-      url: 'pages/WebDetailPage',
-      params: { title, hashPath },
-    });
+  private async jumpToUnit(projectId: string, projectName: string, unitId: string, unitTitle: string): Promise<void> {
+    this.activeProjectId = projectId;
+    this.activeProjectName = projectName;
+    this.activeUnitId = unitId;
+    this.activeUnitTitle = unitTitle;
+    await AppConfig.getInstance().setActiveContext(projectId, projectName, unitId, unitTitle);
+    this.currentTabIndex = 0;
+  }
+
+  private async quickApprove(unitId: string): Promise<void> {
+    try {
+      await ApiClient.getInstance().workflowApprove(unitId, '鸿蒙端审阅通过');
+      promptAction.showToast({ message: '已通过' });
+      await this.refresh();
+    } catch (e) {
+      const err = e as Error;
+      promptAction.showToast({ message: `审批失败：${err.message}` });
+    }
   }
 
   private async doLogout(): Promise<void> {
@@ -39,20 +58,41 @@ export struct DashboardTab {
     router.replaceUrl({ url: 'pages/LoginPage' });
   }
 
+  private roleText(): string {
+    const r = AppConfig.getInstance().role;
+    if (r === 'admin') {
+      return '管理员';
+    }
+    if (r === 'editor') {
+      return '社工';
+    }
+    return '只读';
+  }
+
+  private projectCount(): number {
+    return this.dashboard.summary ? this.dashboard.summary.project_count : 0;
+  }
+
+  private unitCount(): number {
+    return this.dashboard.summary ? this.dashboard.summary.unit_count : 0;
+  }
+
   build() {
     Scroll() {
-      Column({ space: 14 }) {
+      Column({ space: 12 }) {
         Row() {
-          Text('今日待办 · 我的')
+          Text('活动待办 · 我的')
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
-            .fontColor('#1F2933')
+            .fontColor('#222926')
           Blank()
-          Button('刷新')
+          Button(this.loading ? '刷新中…' : '刷新')
             .height(34)
             .fontSize(13)
-            .backgroundColor('#E8F1EE')
-            .fontColor('#1D6F5E')
+            .backgroundColor('#ECF7F2')
+            .fontColor('#2F7D6D')
+            .borderRadius(10)
+            .enabled(!this.loading)
             .onClick(() => {
               this.refresh();
             })
@@ -61,13 +101,13 @@ export struct DashboardTab {
 
         Row({ space: 10 }) {
           Column({ space: 4 }) {
-            Text(`${this.dashboard.total_projects || 0}`)
+            Text(`${this.projectCount()}`)
               .fontSize(24)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#1D6F5E')
+              .fontColor('#2F7D6D')
             Text('负责项目')
               .fontSize(12)
-              .fontColor('#6A737D')
+              .fontColor('#6C726D')
           }
           .layoutWeight(1)
           .padding(14)
@@ -75,13 +115,13 @@ export struct DashboardTab {
           .borderRadius(12)
 
           Column({ space: 4 }) {
-            Text(`${this.dashboard.total_activities || 0}`)
+            Text(`${this.unitCount()}`)
               .fontSize(24)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#1D6F5E')
+              .fontColor('#2F7D6D')
             Text('活动总数')
               .fontSize(12)
-              .fontColor('#6A737D')
+              .fontColor('#6C726D')
           }
           .layoutWeight(1)
           .padding(14)
@@ -92,10 +132,10 @@ export struct DashboardTab {
             Text(`${this.pendingCount}`)
               .fontSize(24)
               .fontWeight(FontWeight.Bold)
-              .fontColor(this.pendingCount > 0 ? '#D99000' : '#1D6F5E')
+              .fontColor(this.pendingCount > 0 ? '#A46418' : '#2F7D6D')
             Text('离线待传')
               .fontSize(12)
-              .fontColor('#6A737D')
+              .fontColor('#6C726D')
           }
           .layoutWeight(1)
           .padding(14)
@@ -108,96 +148,152 @@ export struct DashboardTab {
           Text('待办与预警')
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
-            .fontColor('#1F2933')
+            .fontColor('#222926')
 
           if (!this.dashboard.todos || this.dashboard.todos.length === 0) {
-            Text('暂无紧急待办，去外勤现场拍张照吧。')
+            Text('暂无紧急待办，去「现场采」拍张照吧。')
               .fontSize(14)
-              .fontColor('#6A737D')
+              .fontColor('#6C726D')
           } else {
-            ForEach(this.dashboard.todos.slice(0, 8), (item: DashboardTodo) => {
-              Row() {
-                Column({ space: 2 }) {
+            ForEach(this.dashboard.todos.slice(0, 12), (item: DashboardTodo, idx: number) => {
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
                   Text(item.title)
                     .fontSize(14)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#1F2933')
-                  if (item.detail) {
-                    Text(item.detail)
+                    .fontColor('#222926')
+                    .layoutWeight(1)
+                    .maxLines(2)
+                  Text(item.priority === 'high' ? '紧急' : '待办')
+                    .fontSize(11)
+                    .fontColor(item.priority === 'high' ? '#BC434D' : '#A46418')
+                    .backgroundColor(item.priority === 'high' ? '#FDEEEE' : '#FEF7E5')
+                    .borderRadius(6)
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                }
+                .width('100%')
+
+                Text(`${item.project_name} · ${item.detail}`)
+                  .fontSize(12)
+                  .fontColor('#6C726D')
+                  .width('100%')
+
+                Row({ space: 8 }) {
+                  if (item.unit_id && item.unit_id.length > 0) {
+                    Button('📷 去现场采')
+                      .height(32)
                       .fontSize(12)
-                      .fontColor('#6A737D')
+                      .backgroundColor('#ECF7F2')
+                      .fontColor('#2F7D6D')
+                      .borderRadius(8)
+                      .onClick(() => {
+                        this.jumpToUnit(item.project_id, item.project_name, item.unit_id, item.title);
+                      })
+                  }
+                  if (AppConfig.getInstance().role === 'admin' && item.kind === 'pending_review' && item.unit_id && item.unit_id.length > 0) {
+                    Button('一键通过')
+                      .height(32)
+                      .fontSize(12)
+                      .backgroundColor('#2F7D6D')
+                      .fontColor('#FFFFFF')
+                      .borderRadius(8)
+                      .onClick(() => {
+                        this.quickApprove(item.unit_id);
+                      })
+                  }
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor('#F3EFE8')
+              .borderRadius(10)
+              .alignItems(HorizontalAlign.Start)
+            }, (item: DashboardTodo, idx: number) => `${idx}_${item.unit_id}_${item.title}`)
+          }
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(14)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.dashboard.recent_units && this.dashboard.recent_units.length > 0) {
+          Column({ space: 8 }) {
+            Text('近期活动 · 快捷采集')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#222926')
+
+            ForEach(this.dashboard.recent_units.slice(0, 8), (u: ServiceUnit) => {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(`${u.seq_no ? u.seq_no + ' · ' : ''}${u.title}`)
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#222926')
+                    .maxLines(1)
+                  if (u.occurred_date && u.occurred_date.length > 0) {
+                    Text(u.occurred_date)
+                      .fontSize(12)
+                      .fontColor('#6C726D')
                   }
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
-                Text('查看 ›')
+                Text('去采集 ›')
                   .fontSize(13)
-                  .fontColor('#1D6F5E')
+                  .fontColor('#2F7D6D')
               }
               .width('100%')
-              .padding({ top: 8, bottom: 8 })
+              .padding(10)
+              .backgroundColor('#F3EFE8')
+              .borderRadius(10)
               .onClick(() => {
-                if (item.project && item.activity) {
-                  const ep = encodeURIComponent(item.project);
-                  const ea = encodeURIComponent(item.activity);
-                  this.openInWeb(item.activity, `#/project/${ep}/activity/${ea}`);
-                } else {
-                  this.openInWeb('完整工作台', '#/dashboard');
-                }
+                this.jumpToUnit(u.project_id, '', u.id, u.title);
               })
-            })
+            }, (u: ServiceUnit) => u.id)
           }
-        }
-        .width('100%')
-        .padding(16)
-        .backgroundColor('#FFFFFF')
-        .borderRadius(14)
-        .alignItems(HorizontalAlign.Start)
-
-        Button('打开完整 Web 工作台（15 项核对 / 文档预览）')
           .width('100%')
-          .height(48)
-          .fontSize(15)
-          .backgroundColor('#E8F1EE')
-          .fontColor('#1D6F5E')
-          .borderRadius(12)
-          .onClick(() => {
-            this.openInWeb('完整工作台', '#/dashboard');
-          })
+          .padding(14)
+          .backgroundColor('#FFFFFF')
+          .borderRadius(14)
+          .alignItems(HorizontalAlign.Start)
+        }
 
         Column({ space: 8 }) {
-          Text(`当前账号：${AppConfig.getInstance().username}（${AppConfig.getInstance().role}）`)
+          Text(`当前账号：${AppConfig.getInstance().username}（${this.roleText()}）`)
             .fontSize(14)
-            .fontColor('#1F2933')
+            .fontColor('#222926')
           Text(`服务器：${AppConfig.getInstance().baseUrl}`)
             .fontSize(13)
-            .fontColor('#6A737D')
+            .fontColor('#6C726D')
           Text(`设备 ID：${AppConfig.getInstance().clientId}`)
             .fontSize(12)
-            .fontColor('#8A949E')
+            .fontColor('#6C726D')
           Button('退出登录')
             .width('100%')
             .height(44)
             .fontSize(15)
-            .backgroundColor('#FCEAEA')
-            .fontColor('#C93A3A')
+            .backgroundColor('#FDEEEE')
+            .fontColor('#BC434D')
             .borderRadius(10)
             .onClick(() => {
               this.doLogout();
             })
         }
         .width('100%')
-        .padding(16)
+        .padding(14)
         .backgroundColor('#FFFFFF')
         .borderRadius(14)
         .alignItems(HorizontalAlign.Start)
       }
-      .padding(14)
+      .padding(12)
       .width('100%')
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F4F6F8')
+    .backgroundColor('#F9F7F3')
   }
 }

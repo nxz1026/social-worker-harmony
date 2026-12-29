@@ -43,7 +43,15 @@ export class OfflineQueue {
       }
       const raw = fs.readTextSync(this.indexFile);
       const parsed = JSON.parse(raw) as OfflineDraft[];
-      this.items = Array.isArray(parsed) ? parsed : [];
+      const arr: OfflineDraft[] = Array.isArray(parsed) ? parsed : [];
+      const valid: OfflineDraft[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const it = arr[i];
+        if (typeof it.unitId === 'string' && it.unitId.length > 0) {
+          valid.push(it);
+        }
+      }
+      this.items = valid;
     } catch {
       this.items = [];
     }
@@ -66,16 +74,25 @@ export class OfflineQueue {
     return this.items.length;
   }
 
-  enqueueNote(project: string, activity: string, content: string, errMsg: string = ''): OfflineDraft {
+  enqueueNote(
+    projectId: string,
+    projectName: string,
+    unitId: string,
+    unitTitle: string,
+    content: string,
+    errMsg: string = ''
+  ): OfflineDraft {
     const draft: OfflineDraft = {
       id: util.generateRandomUUID(false),
       kind: 'note',
-      project,
-      activity,
+      projectId,
+      projectName,
+      unitId,
+      unitTitle,
       content,
       filePath: '',
       fileName: '',
-      shotDate: '',
+      mimeType: '',
       createdAt: Date.now(),
       lastError: errMsg,
     };
@@ -85,28 +102,58 @@ export class OfflineQueue {
   }
 
   enqueuePhoto(
-    project: string,
-    activity: string,
+    projectId: string,
+    projectName: string,
+    unitId: string,
+    unitTitle: string,
     filePath: string,
     fileName: string,
-    shotDate: string,
+    mimeType: string = 'image/jpeg',
     errMsg: string = ''
   ): OfflineDraft {
     const draft: OfflineDraft = {
       id: util.generateRandomUUID(false),
       kind: 'photo',
-      project,
-      activity,
+      projectId,
+      projectName,
+      unitId,
+      unitTitle,
       content: '',
       filePath,
       fileName,
-      shotDate,
+      mimeType,
       createdAt: Date.now(),
       lastError: errMsg,
     };
     this.items.push(draft);
     this.saveIndex();
     return draft;
+  }
+
+  remove(id: string): boolean {
+    let idx = -1;
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].id === id) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) {
+      return false;
+    }
+    const it = this.items[idx];
+    if (it.kind === 'photo' && it.filePath.length > 0) {
+      try {
+        if (fs.accessSync(it.filePath)) {
+          fs.unlinkSync(it.filePath);
+        }
+      } catch {
+        // 清理本地缓存失败不影响索引移除
+      }
+    }
+    this.items.splice(idx, 1);
+    this.saveIndex();
+    return true;
   }
 
   getSandboxPhotoPath(ext: string = '.jpg'): string {
@@ -124,9 +171,10 @@ export class OfflineQueue {
       const it = this.items[i];
       try {
         if (it.kind === 'note') {
-          await api.addFieldNote(it.project, it.activity, it.content, 'harmony_voice');
+          await api.uploadInboxText(it.unitId, it.content);
         } else if (it.kind === 'photo' && it.filePath.length > 0 && fs.accessSync(it.filePath)) {
-          await api.uploadPhotoFile(it.project, it.activity, it.fileName, it.filePath, it.shotDate);
+          const mime = it.mimeType.length > 0 ? it.mimeType : 'image/jpeg';
+          await api.uploadInboxFile(it.unitId, it.fileName, it.filePath, mime);
           try {
             fs.unlinkSync(it.filePath);
           } catch {

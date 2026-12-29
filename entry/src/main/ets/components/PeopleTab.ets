@@ -1,6 +1,8 @@
 import { promptAction } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 import { call } from '@kit.TelephonyKit';
 import { ApiClient } from '../common/ApiClient';
+import { VoiceService } from '../common/VoiceService';
 import { PersonItem } from '../common/Models';
 
 @Component
@@ -11,6 +13,7 @@ export struct PeopleTab {
   @State loading: boolean = false;
   @State activePersonId: number = 0;
   @State visitNote: string = '';
+  @State listening: boolean = false;
 
   aboutToAppear(): void {
     this.refresh();
@@ -42,6 +45,28 @@ export struct PeopleTab {
     }
   }
 
+  private async toggleVoiceNote(): Promise<void> {
+    const ctx = getContext(this) as common.Context;
+    const vs = VoiceService.getInstance();
+    if (!this.listening) {
+      this.listening = true;
+      await vs.start(ctx, (partial: string) => {
+        this.visitNote = partial;
+      });
+    } else {
+      this.listening = false;
+      try {
+        const res = await vs.stop();
+        if (res.text.length > 0) {
+          this.visitNote = this.visitNote.length > 0 ? `${this.visitNote}\n${res.text}` : res.text;
+        }
+      } catch (e) {
+        const err = e as Error;
+        promptAction.showToast({ message: `语音转写失败：${err.message}` });
+      }
+    }
+  }
+
   private async saveVisitNote(personId: number): Promise<void> {
     const content = this.visitNote.trim();
     if (content.length === 0) {
@@ -65,15 +90,15 @@ export struct PeopleTab {
         Text('居民走访')
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#1F2933')
+          .fontColor('#222926')
           .width('100%')
 
         Row({ space: 8 }) {
-          TextInput({ placeholder: '搜索姓名、社区或备注…', text: this.query })
+          TextInput({ placeholder: '搜索姓名、楼栋或尾号 4 位…', text: this.query })
             .layoutWeight(1)
             .height(42)
-            .fontSize(15)
-            .backgroundColor('#F4F6F8')
+            .fontSize(14)
+            .backgroundColor('#F3EFE8')
             .borderRadius(10)
             .onChange((val: string) => {
               this.query = val;
@@ -81,7 +106,8 @@ export struct PeopleTab {
           Button('搜索')
             .height(42)
             .fontSize(14)
-            .backgroundColor('#1D6F5E')
+            .backgroundColor('#2F7D6D')
+            .fontColor('#FFFFFF')
             .borderRadius(10)
             .onClick(() => {
               this.refresh();
@@ -93,8 +119,8 @@ export struct PeopleTab {
           Button('待回访')
             .height(34)
             .fontSize(13)
-            .backgroundColor(this.onlyDue ? '#1D6F5E' : '#EDF1F4')
-            .fontColor(this.onlyDue ? '#FFFFFF' : '#5B6570')
+            .backgroundColor(this.onlyDue ? '#2F7D6D' : '#F3EFE8')
+            .fontColor(this.onlyDue ? '#FFFFFF' : '#6C726D')
             .borderRadius(17)
             .onClick(() => {
               this.onlyDue = true;
@@ -103,8 +129,8 @@ export struct PeopleTab {
           Button('全部居民')
             .height(34)
             .fontSize(13)
-            .backgroundColor(!this.onlyDue ? '#1D6F5E' : '#EDF1F4')
-            .fontColor(!this.onlyDue ? '#FFFFFF' : '#5B6570')
+            .backgroundColor(!this.onlyDue ? '#2F7D6D' : '#F3EFE8')
+            .fontColor(!this.onlyDue ? '#FFFFFF' : '#6C726D')
             .borderRadius(17)
             .onClick(() => {
               this.onlyDue = false;
@@ -120,7 +146,7 @@ export struct PeopleTab {
           Blank().height(60)
           Text(this.onlyDue ? '今日暂无待回访居民' : '未查到匹配的居民记录')
             .fontSize(15)
-            .fontColor('#6A737D')
+            .fontColor('#6C726D')
         }
         .width('100%')
         .layoutWeight(1)
@@ -134,10 +160,10 @@ export struct PeopleTab {
                     Text(p.name)
                       .fontSize(16)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor('#1F2933')
-                    Text(`${p.community || '未填社区'} · ${p.phone_masked || '无电话'}`)
+                      .fontColor('#222926')
+                    Text(`${p.address_building || p.community || '未填楼栋'} · ${p.phone_masked || '无电话'}`)
                       .fontSize(13)
-                      .fontColor('#6A737D')
+                      .fontColor('#6C726D')
                   }
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
@@ -146,8 +172,8 @@ export struct PeopleTab {
                     Button('📞 拨号')
                       .height(34)
                       .fontSize(13)
-                      .backgroundColor('#E8F1EE')
-                      .fontColor('#1D6F5E')
+                      .backgroundColor('#ECF7F2')
+                      .fontColor('#2F7D6D')
                       .borderRadius(10)
                       .onClick(() => {
                         this.callPerson(p);
@@ -155,19 +181,25 @@ export struct PeopleTab {
                     Button('记走访')
                       .height(34)
                       .fontSize(13)
-                      .backgroundColor('#1D6F5E')
+                      .backgroundColor('#2F7D6D')
+                      .fontColor('#FFFFFF')
                       .borderRadius(10)
                       .onClick(() => {
-                        this.activePersonId = this.activePersonId === p.id ? 0 : p.id;
+                        if (this.activePersonId === p.id) {
+                          this.activePersonId = 0;
+                        } else {
+                          this.activePersonId = p.id;
+                          this.visitNote = '';
+                        }
                       })
                   }
                 }
                 .width('100%')
 
-                if (p.next_follow_at) {
+                if (p.next_follow_at && p.next_follow_at.length > 0) {
                   Text(`计划回访：${p.next_follow_at.substring(0, 10)}`)
                     .fontSize(12)
-                    .fontColor('#8A5A00')
+                    .fontColor('#A46418')
                 }
 
                 if (this.activePersonId === p.id) {
@@ -175,19 +207,33 @@ export struct PeopleTab {
                     TextArea({ placeholder: '填写本次入户/电话走访情况…', text: this.visitNote })
                       .height(80)
                       .fontSize(14)
-                      .backgroundColor('#F4F6F8')
+                      .backgroundColor('#F3EFE8')
                       .borderRadius(10)
                       .onChange((val: string) => {
                         this.visitNote = val;
                       })
-                    Button('保存记录')
-                      .width('100%')
-                      .height(38)
-                      .fontSize(14)
-                      .backgroundColor('#1D6F5E')
-                      .onClick(() => {
-                        this.saveVisitNote(p.id);
-                      })
+                    Row({ space: 8 }) {
+                      Button(this.listening ? '停止' : '🎤 语音')
+                        .height(38)
+                        .fontSize(13)
+                        .backgroundColor(this.listening ? '#BC434D' : '#ECF7F2')
+                        .fontColor(this.listening ? '#FFFFFF' : '#2F7D6D')
+                        .borderRadius(10)
+                        .onClick(() => {
+                          this.toggleVoiceNote();
+                        })
+                      Button('保存记录')
+                        .layoutWeight(1)
+                        .height(38)
+                        .fontSize(14)
+                        .backgroundColor('#2F7D6D')
+                        .fontColor('#FFFFFF')
+                        .borderRadius(10)
+                        .onClick(() => {
+                          this.saveVisitNote(p.id);
+                        })
+                    }
+                    .width('100%')
                   }
                 }
               }
@@ -200,11 +246,11 @@ export struct PeopleTab {
           }, (p: PersonItem) => `${p.id}`)
         }
         .layoutWeight(1)
-        .padding({ left: 14, right: 14, bottom: 10 })
+        .padding({ left: 12, right: 12, bottom: 10 })
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F4F6F8')
+    .backgroundColor('#F9F7F3')
   }
 }

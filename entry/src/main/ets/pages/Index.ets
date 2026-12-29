@@ -4,17 +4,18 @@ import { AppConfig } from '../common/AppConfig';
 import { OfflineQueue } from '../common/OfflineQueue';
 import { TelemetryService } from '../common/TelemetryService';
 import { ClientEvent } from '../common/Models';
-import { CopilotTab } from '../components/CopilotTab';
 import { FieldTab } from '../components/FieldTab';
-import { PeopleTab } from '../components/PeopleTab';
 import { DashboardTab } from '../components/DashboardTab';
+import { PeopleTab } from '../components/PeopleTab';
 
 @Entry
 @Component
 struct Index {
   @State currentIndex: number = 0;
-  @State activeProject: string = AppConfig.getInstance().lastProject;
-  @State activeActivity: string = AppConfig.getInstance().lastActivity;
+  @State activeProjectId: string = AppConfig.getInstance().lastProjectId;
+  @State activeProjectName: string = AppConfig.getInstance().lastProjectName;
+  @State activeUnitId: string = AppConfig.getInstance().lastUnitId;
+  @State activeUnitTitle: string = AppConfig.getInstance().lastUnitTitle;
   @State pendingCount: number = OfflineQueue.getInstance().count();
 
   aboutToAppear(): void {
@@ -24,7 +25,7 @@ struct Index {
     });
 
     if (AppConfig.getInstance().isContextStale()) {
-      promptAction.showToast({ message: '距上次操作已超 4 小时，请在「现场」确认当前活动' });
+      promptAction.showToast({ message: '距上次操作已超 4 小时，请在「现场采」确认当前活动' });
     }
 
     TelemetryService.getInstance().startPolling((events: ClientEvent[]) => {
@@ -46,12 +47,12 @@ struct Index {
         Text(title)
           .fontSize(14)
           .fontWeight(this.currentIndex === idx ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.currentIndex === idx ? '#1D6F5E' : '#6A737D')
+          .fontColor(this.currentIndex === idx ? '#2F7D6D' : '#6C726D')
         if (badge > 0) {
-          Text(`${badge}`)
+          Text(badge > 99 ? '99+' : `${badge}`)
             .fontSize(10)
             .fontColor('#FFFFFF')
-            .backgroundColor('#D9534F')
+            .backgroundColor('#BC434D')
             .borderRadius(8)
             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
         }
@@ -59,7 +60,7 @@ struct Index {
       Divider()
         .width(24)
         .strokeWidth(2)
-        .color(this.currentIndex === idx ? '#1D6F5E' : Color.Transparent)
+        .color(this.currentIndex === idx ? '#2F7D6D' : Color.Transparent)
     }
     .width('100%')
     .height('100%')
@@ -69,33 +70,32 @@ struct Index {
   build() {
     Tabs({ barPosition: BarPosition.End, index: this.currentIndex }) {
       TabContent() {
-        CopilotTab({
-          activeProject: $activeProject,
-          activeActivity: $activeActivity,
-        })
-      }
-      .tabBar(this.tabLabel('AI 助手', 0))
-
-      TabContent() {
         FieldTab({
-          activeProject: $activeProject,
-          activeActivity: $activeActivity,
+          activeProjectId: $activeProjectId,
+          activeProjectName: $activeProjectName,
+          activeUnitId: $activeUnitId,
+          activeUnitTitle: $activeUnitTitle,
           pendingCount: $pendingCount,
         })
       }
-      .tabBar(this.tabLabel('外勤现场', 1, this.pendingCount))
+      .tabBar(this.tabLabel('现场采', 0, this.pendingCount))
+
+      TabContent() {
+        DashboardTab({
+          activeProjectId: $activeProjectId,
+          activeProjectName: $activeProjectName,
+          activeUnitId: $activeUnitId,
+          activeUnitTitle: $activeUnitTitle,
+          currentTabIndex: $currentIndex,
+          pendingCount: $pendingCount,
+        })
+      }
+      .tabBar(this.tabLabel('活动待办', 1))
 
       TabContent() {
         PeopleTab()
       }
       .tabBar(this.tabLabel('居民走访', 2))
-
-      TabContent() {
-        DashboardTab({
-          pendingCount: $pendingCount,
-        })
-      }
-      .tabBar(this.tabLabel('待办·我的', 3))
     }
     .barHeight(58)
     .barBackgroundColor('#FFFFFF')
@@ -105,6 +105,6 @@ struct Index {
     })
     .width('100%')
     .height('100%')
-    .backgroundColor('#F4F6F8')
+    .backgroundColor('#F9F7F3')
   }
 }

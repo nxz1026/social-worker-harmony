@@ -1,8 +1,8 @@
 {
   "string": [
-    { "name": "module_desc", "value": "社工工作台鸿蒙外勤端" },
+    { "name": "module_desc", "value": "社工工作台鸿蒙室外采集端" },
     { "name": "EntryAbility_desc", "value": "社工工作台" },
     { "name": "EntryAbility_label", "value": "社工工作台" },
-    { "name": "perm_microphone_reason", "value": "用于语音提问 AI 助手和录制现场速记" }
+    { "name": "perm_microphone_reason", "value": "用于语音录入活动现场速记和居民走访记录" }
   ]
 }

@@ -1,15 +1,22 @@
 import { http } from '@kit.NetworkKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppConfig } from './AppConfig';
 import {
-  ActivityItem,
+  AssetItem,
   ClientEvent,
-  CopilotChatResp,
-  CopilotSuggestion,
+  CreateUnitResp,
   DashboardData,
+  DeleteAssetResp,
+  FactsPatchResp,
+  InboxUploadResp,
   LogEntry,
   LoginResp,
   PersonItem,
-  ProjectItem,
+  ProjectListResp,
+  ProjectSummary,
+  ServiceUnit,
+  UnitFactsPatch,
+  UnitWorkspace,
 } from './Models';
 
 export class ApiError extends Error {
@@ -20,22 +27,65 @@ export class ApiError extends Error {
   }
 }
 
-interface JsonMap {
-  items?: object[];
-  projects?: ProjectItem[];
-  activities?: ActivityItem[];
-  data?: object;
-  ok?: boolean;
-  text?: string;
-  phone?: string;
-  detail?: string;
-  error?: ErrorDetail;
-  events?: ClientEvent[];
-  suggestions?: CopilotSuggestion[];
-}
-
 interface ErrorDetail {
   message?: string;
+}
+
+interface JsonMap {
+  detail?: string;
+  error?: ErrorDetail;
+  text?: string;
+  events?: ClientEvent[];
+  items?: ClientEvent[];
+}
+
+interface UnitListResp {
+  items: ServiceUnit[];
+}
+
+interface PeopleListResp {
+  items: PersonItem[];
+}
+
+interface RevealResp {
+  phone?: string;
+}
+
+interface LoginBody {
+  username: string;
+  password: string;
+  client_type: string;
+  device_id: string;
+}
+
+interface CreateUnitBody {
+  title: string;
+  unit_kind: string;
+}
+
+interface InboxTextBody {
+  raw_text: string;
+  auto_apply: boolean;
+}
+
+interface AssetTagsBody {
+  matched_items: string[];
+}
+
+interface WorkflowBody {
+  action: string;
+  comment: string;
+}
+
+interface PersonNoteBody {
+  content: string;
+}
+
+interface ClientLogsBody {
+  client_id: string;
+  app_version: string;
+  os_info: string;
+  entries: LogEntry[];
 }
 
 /**
@@ -131,7 +181,10 @@ export class ApiClient {
     const url = `${cfg.apiRoot()}${path}`;
     const req = http.createHttp();
     try {
-      const headers = this.buildHeaders('multipart/form-data');
+      const headers: Record<string, string> = {};
+      if (cfg.token.length > 0) {
+        headers['x-token'] = cfg.token;
+      }
       const resp = await req.request(url, {
         method: http.RequestMethod.POST,
         header: headers,
@@ -159,7 +212,7 @@ export class ApiClient {
 
   async login(username: string, password: string): Promise<LoginResp> {
     const cfg = AppConfig.getInstance();
-    const payload: Record<string, string> = {
+    const payload: LoginBody = {
       username,
       password,
       client_type: 'harmony',
@@ -170,7 +223,8 @@ export class ApiClient {
 
   async logout(): Promise<void> {
     try {
-      await this.request<object>(http.RequestMethod.POST, '/api/logout', {}, 8000, false);
+      const body: Record<string, string> = {};
+      await this.request<object>(http.RequestMethod.POST, '/api/logout', body, 8000, false);
     } catch {
       // 忽略网络错误，始终清理本地会话
     }
@@ -178,114 +232,159 @@ export class ApiClient {
   }
 
   async getDashboard(): Promise<DashboardData> {
-    return this.request<DashboardData>(http.RequestMethod.GET, '/api/dashboard');
+    return this.request<DashboardData>(http.RequestMethod.GET, '/api/v7/dashboard');
   }
 
-  async listProjects(): Promise<ProjectItem[]> {
-    const res = await this.request<JsonMap>(http.RequestMethod.GET, '/api/projects');
+  async listProjects(): Promise<ProjectSummary[]> {
+    const res = await this.request<ProjectListResp>(http.RequestMethod.GET, '/api/v7/projects');
     if (Array.isArray(res.items)) {
-      return res.items as ProjectItem[];
-    }
-    if (Array.isArray(res.projects)) {
-      return res.projects;
+      return res.items;
     }
     return [];
   }
 
-  async listActivities(project: string): Promise<ActivityItem[]> {
-    const ep = encodeURIComponent(project);
-    const res = await this.request<JsonMap>(http.RequestMethod.GET, `/api/projects/${ep}/activities`);
+  async listUnits(projectId: string): Promise<ServiceUnit[]> {
+    const ep = encodeURIComponent(projectId);
+    const res = await this.request<UnitListResp>(http.RequestMethod.GET, `/api/v7/projects/${ep}/units`);
     if (Array.isArray(res.items)) {
-      return res.items as ActivityItem[];
-    }
-    if (Array.isArray(res.activities)) {
-      return res.activities;
+      return res.items;
     }
     return [];
   }
 
-  async getCopilotSuggestions(): Promise<CopilotSuggestion[]> {
-    const res = await this.request<JsonMap>(http.RequestMethod.GET, '/api/copilot/suggestions');
-    if (Array.isArray(res.items)) {
-      return res.items as CopilotSuggestion[];
-    }
-    return [];
-  }
-
-  async copilotChat(
-    message: string,
-    sessionId: string,
-    activeProject: string,
-    activeActivity: string
-  ): Promise<CopilotChatResp> {
-    const payload: Record<string, Object> = {
-      message,
-      stream: false,
-    };
-    if (sessionId.length > 0) {
-      payload['session_id'] = sessionId;
-    }
-    if (activeProject.length > 0) {
-      payload['active_project'] = activeProject;
-    }
-    if (activeActivity.length > 0) {
-      payload['active_activity'] = activeActivity;
-    }
-    return this.request<CopilotChatResp>(http.RequestMethod.POST, '/api/copilot/chat', payload, 90000);
-  }
-
-  async confirmCopilotAction(actionId: string): Promise<object> {
-    return this.request<object>(
+  async createUnit(
+    projectId: string,
+    title: string,
+    unitKind: string = 'activity'
+  ): Promise<ServiceUnit | null> {
+    const ep = encodeURIComponent(projectId);
+    const body: CreateUnitBody = { title, unit_kind: unitKind };
+    const res = await this.request<CreateUnitResp>(
       http.RequestMethod.POST,
-      `/api/copilot/actions/${encodeURIComponent(actionId)}/confirm`,
-      {},
-      60000
+      `/api/v7/projects/${ep}/units`,
+      body
+    );
+    return res.unit !== undefined && res.unit !== null ? res.unit : null;
+  }
+
+  async getUnitWorkspace(unitId: string): Promise<UnitWorkspace> {
+    const eu = encodeURIComponent(unitId);
+    return this.request<UnitWorkspace>(http.RequestMethod.GET, `/api/v7/units/${eu}`);
+  }
+
+  async patchUnitFacts(unitId: string, patch: UnitFactsPatch): Promise<FactsPatchResp> {
+    const eu = encodeURIComponent(unitId);
+    return this.request<FactsPatchResp>(
+      http.RequestMethod.PUT,
+      `/api/v7/units/${eu}/facts`,
+      patch
     );
   }
 
-  async undoCopilotAction(actionId: string): Promise<object> {
-    return this.request<object>(
-      http.RequestMethod.POST,
-      '/api/copilot/undo',
-      { action_id: actionId },
-      30000
-    );
-  }
-
-  async addFieldNote(
-    project: string,
-    activity: string,
-    content: string,
-    source: string = 'harmony_text'
-  ): Promise<object> {
-    const ep = encodeURIComponent(project);
-    const ea = encodeURIComponent(activity);
-    return this.request<object>(
-      http.RequestMethod.POST,
-      `/api/projects/${ep}/activities/${ea}/field-notes`,
-      { content, source }
-    );
-  }
-
-  async uploadPhotoFile(
-    project: string,
-    activity: string,
+  async uploadInboxFile(
+    unitId: string,
     fileName: string,
     filePath: string,
-    shotDate: string
-  ): Promise<object> {
+    mimeType: string = 'image/jpeg'
+  ): Promise<InboxUploadResp> {
+    const eu = encodeURIComponent(unitId);
     const fields: Array<http.MultiFormData> = [
-      { name: 'project', contentType: 'text/plain', data: project },
-      { name: 'activity', contentType: 'text/plain', data: activity },
-      { name: 'shot_date', contentType: 'text/plain', data: shotDate },
+      { name: 'auto_apply', contentType: 'text/plain', data: 'true' },
       {
         name: 'files',
-        contentType: 'image/jpeg',
+        contentType: mimeType,
         remoteFileName: fileName,
         filePath,
       },
     ];
-    return this.uploadMultipart<object>('/api/sw/photos/upload', fields, 90000);
+    return this.uploadMultipart<InboxUploadResp>(`/api/v7/units/${eu}/inbox`, fields, 90000);
+  }
+
+  async uploadInboxText(unitId: string, rawText: string): Promise<InboxUploadResp> {
+    const eu = encodeURIComponent(unitId);
+    const body: InboxTextBody = { raw_text: rawText, auto_apply: true };
+    return this.request<InboxUploadResp>(
+      http.RequestMethod.POST,
+      `/api/v7/units/${eu}/inbox`,
+      body
+    );
+  }
+
+  async updateAssetTags(assetId: string, matchedItems: string[]): Promise<AssetItem> {
+    const ea = encodeURIComponent(assetId);
+    const body: AssetTagsBody = { matched_items: matchedItems };
+    return this.request<AssetItem>(
+      http.RequestMethod.PUT,
+      `/api/v7/assets/${ea}/tags`,
+      body
+    );
+  }
+
+  async deleteUnitAsset(unitId: string, assetId: string): Promise<DeleteAssetResp> {
+    const eu = encodeURIComponent(unitId);
+    const ea = encodeURIComponent(assetId);
+    return this.request<DeleteAssetResp>(
+      http.RequestMethod.DELETE,
+      `/api/v7/units/${eu}/assets/${ea}`
+    );
+  }
+
+  async workflowApprove(unitId: string, comment: string = '鸿蒙端审阅通过'): Promise<object> {
+    const eu = encodeURIComponent(unitId);
+    const body: WorkflowBody = { action: 'approve', comment };
+    return this.request<object>(
+      http.RequestMethod.POST,
+      `/api/v7/units/${eu}/workflow`,
+      body
+    );
+  }
+
+  async downloadPreviewToCache(assetId: string, cacheDir: string): Promise<string> {
+    const cfg = AppConfig.getInstance();
+    const cachePath = `${cacheDir}/prev_${assetId}.jpg`;
+    try {
+      if (fs.accessSync(cachePath)) {
+        return cachePath;
+      }
+    } catch {
+      // 缓存不存在，继续下载
+    }
+    try {
+      if (!fs.accessSync(cacheDir)) {
+        fs.mkdirSync(cacheDir, true);
+      }
+    } catch {
+      // 缓存目录已存在
+    }
+    const url = `${cfg.apiRoot()}/api/v7/assets/${encodeURIComponent(assetId)}/preview`;
+    const req = http.createHttp();
+    try {
+      const headers: Record<string, string> = { 'x-token': cfg.token };
+      const opts: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        header: headers,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: 10000,
+        readTimeout: 30000,
+      };
+      const resp = await req.request(url, opts);
+      if (resp.responseCode >= 400) {
+        throw new ApiError(resp.responseCode, `预览下载失败 (${resp.responseCode})`);
+      }
+      if (!(resp.result instanceof ArrayBuffer)) {
+        throw new ApiError(500, '预览数据格式异常');
+      }
+      const data: ArrayBuffer = resp.result;
+      const f = fs.openSync(cachePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      try {
+        fs.writeSync(f.fd, data);
+      } finally {
+        fs.closeSync(f);
+      }
+      return cachePath;
+    } finally {
+      req.destroy();
+    }
   }
 
   async transcribeAudioFile(fileName: string, filePath: string): Promise<string> {
@@ -310,20 +409,29 @@ export class ApiClient {
     if (followDue) {
       params.push('follow_due=true');
     }
-    const res = await this.request<JsonMap>(http.RequestMethod.GET, `/api/people?${params.join('&')}`);
+    const res = await this.request<PeopleListResp>(
+      http.RequestMethod.GET,
+      `/api/people?${params.join('&')}`
+    );
     if (Array.isArray(res.items)) {
-      return res.items as PersonItem[];
+      return res.items;
     }
     return [];
   }
 
   async revealPersonPhone(personId: number): Promise<string> {
-    const res = await this.request<JsonMap>(http.RequestMethod.GET, `/api/people/${personId}/reveal`);
+    const body: Record<string, string> = {};
+    const res = await this.request<RevealResp>(
+      http.RequestMethod.POST,
+      `/api/people/${personId}/reveal`,
+      body
+    );
     return res.phone ? res.phone : '';
   }
 
   async addPersonNote(personId: number, content: string): Promise<object> {
-    return this.request<object>(http.RequestMethod.POST, `/api/people/${personId}/notes`, { content });
+    const body: PersonNoteBody = { content };
+    return this.request<object>(http.RequestMethod.POST, `/api/people/${personId}/notes`, body);
   }
 
   async uploadClientLogs(entries: LogEntry[]): Promise<void> {
@@ -331,15 +439,16 @@ export class ApiClient {
     if (!cfg.hasSession() || entries.length === 0) {
       return;
     }
+    const body: ClientLogsBody = {
+      client_id: cfg.clientId,
+      app_version: '0.2.0',
+      os_info: 'harmonyos-arm64',
+      entries,
+    };
     await this.request<object>(
       http.RequestMethod.POST,
       '/api/client/logs',
-      {
-        client_id: cfg.clientId,
-        app_version: '0.1.0',
-        os_info: 'harmonyos-arm64',
-        entries,
-      },
+      body,
       10000,
       false
     );
@@ -361,7 +470,7 @@ export class ApiClient {
       return res.events;
     }
     if (Array.isArray(res.items)) {
-      return res.items as ClientEvent[];
+      return res.items;
     }
     return [];
   }

@@ -19,8 +19,10 @@ export class AppConfig {
   realName: string = '';
   role: string = '';
   clientId: string = '';
-  lastProject: string = '';
-  lastActivity: string = '';
+  lastProjectId: string = '';
+  lastProjectName: string = '';
+  lastUnitId: string = '';
+  lastUnitTitle: string = '';
   lastActiveAt: number = 0;
 
   static getInstance(): AppConfig {
@@ -38,8 +40,10 @@ export class AppConfig {
     this.realName = (await this.prefs.get('realName', '')) as string;
     this.role = (await this.prefs.get('role', '')) as string;
     this.clientId = (await this.prefs.get('clientId', '')) as string;
-    this.lastProject = (await this.prefs.get('lastProject', '')) as string;
-    this.lastActivity = (await this.prefs.get('lastActivity', '')) as string;
+    this.lastProjectId = (await this.prefs.get('lastProjectId', '')) as string;
+    this.lastProjectName = (await this.prefs.get('lastProjectName', '')) as string;
+    this.lastUnitId = (await this.prefs.get('lastUnitId', '')) as string;
+    this.lastUnitTitle = (await this.prefs.get('lastUnitTitle', '')) as string;
     this.lastActiveAt = (await this.prefs.get('lastActiveAt', 0)) as number;
 
     if (this.clientId.length === 0) {
@@ -54,7 +58,7 @@ export class AppConfig {
   }
 
   isContextStale(): boolean {
-    if (this.lastProject.length === 0 || this.lastActivity.length === 0) {
+    if (this.lastProjectId.length === 0 || this.lastUnitId.length === 0) {
       return false;
     }
     if (this.lastActiveAt <= 0) {
@@ -113,13 +117,22 @@ export class AppConfig {
     }
   }
 
-  async setActiveContext(project: string, activity: string): Promise<void> {
-    this.lastProject = project;
-    this.lastActivity = activity;
+  async setActiveContext(
+    projectId: string,
+    projectName: string,
+    unitId: string,
+    unitTitle: string
+  ): Promise<void> {
+    this.lastProjectId = projectId;
+    this.lastProjectName = projectName;
+    this.lastUnitId = unitId;
+    this.lastUnitTitle = unitTitle;
     this.lastActiveAt = Date.now();
     if (this.prefs !== null) {
-      await this.prefs.put('lastProject', project);
-      await this.prefs.put('lastActivity', activity);
+      await this.prefs.put('lastProjectId', projectId);
+      await this.prefs.put('lastProjectName', projectName);
+      await this.prefs.put('lastUnitId', unitId);
+      await this.prefs.put('lastUnitTitle', unitTitle);
       await this.prefs.put('lastActiveAt', this.lastActiveAt);
       await this.prefs.flush();
     }
@@ -127,10 +140,5 @@ export class AppConfig {
 
   apiRoot(): string {
     return `${this.baseUrl}/sw-api`;
-  }
-
-  webAppUrl(hashPath: string = '#/dashboard'): string {
-    const cleanHash = hashPath.startsWith('#') ? hashPath : `#${hashPath}`;
-    return `${this.baseUrl}/app/${cleanHash}`;
   }
 }
