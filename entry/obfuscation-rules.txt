@@ -1,0 +1,1 @@
+# HarmonyOS ArkTS obfuscation rules placeholder (enable=false in build-profile.json5)

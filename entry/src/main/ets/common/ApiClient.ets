@@ -94,6 +94,7 @@ interface ClientLogsBody {
 export class ApiClient {
   private static instance: ApiClient | null = null;
   private onUnauthorized: (() => void) | null = null;
+  private handlingUnauthorized: boolean = false;
 
   static getInstance(): ApiClient {
     if (ApiClient.instance === null) {
@@ -102,8 +103,23 @@ export class ApiClient {
     return ApiClient.instance;
   }
 
-  setUnauthorizedHandler(cb: () => void): void {
+  setUnauthorizedHandler(cb: (() => void) | null): void {
     this.onUnauthorized = cb;
+  }
+
+  private async handleUnauthorized(): Promise<void> {
+    if (this.handlingUnauthorized) {
+      return;
+    }
+    this.handlingUnauthorized = true;
+    try {
+      await AppConfig.getInstance().clearSession();
+      if (this.onUnauthorized !== null) {
+        this.onUnauthorized();
+      }
+    } catch {
+      // 清理会话异常时仍继续通知上层
+    }
   }
 
   private buildHeaders(contentType: string = 'application/json'): Record<string, string> {
@@ -141,10 +157,7 @@ export class ApiClient {
       const resp = await req.request(url, opts);
       const raw = typeof resp.result === 'string' ? resp.result : '';
       if (resp.responseCode === 401 && authRequired) {
-        await cfg.clearSession();
-        if (this.onUnauthorized !== null) {
-          this.onUnauthorized();
-        }
+        await this.handleUnauthorized();
         throw new ApiError(401, '登录已过期，请重新登录');
       }
       if (resp.responseCode >= 400) {
@@ -164,9 +177,13 @@ export class ApiClient {
         throw new ApiError(resp.responseCode, msg);
       }
       if (raw.length === 0) {
-        return {} as T;
+        return JSON.parse('{}') as T;
       }
-      return JSON.parse(raw) as T;
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        throw new ApiError(resp.responseCode, '服务端返回非 JSON 数据');
+      }
     } finally {
       req.destroy();
     }
@@ -181,7 +198,9 @@ export class ApiClient {
     const url = `${cfg.apiRoot()}${path}`;
     const req = http.createHttp();
     try {
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = {
+        'Content-Type': 'multipart/form-data',
+      };
       if (cfg.token.length > 0) {
         headers['x-token'] = cfg.token;
       }
@@ -195,16 +214,20 @@ export class ApiClient {
       });
       const raw = typeof resp.result === 'string' ? resp.result : '';
       if (resp.responseCode === 401) {
-        await cfg.clearSession();
-        if (this.onUnauthorized !== null) {
-          this.onUnauthorized();
-        }
+        await this.handleUnauthorized();
         throw new ApiError(401, '登录已过期，请重新登录');
       }
       if (resp.responseCode >= 400) {
         throw new ApiError(resp.responseCode, raw.length > 0 && raw.length < 200 ? raw : `上传失败 (${resp.responseCode})`);
       }
-      return (raw.length > 0 ? JSON.parse(raw) : {}) as T;
+      if (raw.length === 0) {
+        return JSON.parse('{}') as T;
+      }
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        throw new ApiError(resp.responseCode, '服务端返回非 JSON 数据');
+      }
     } finally {
       req.destroy();
     }
@@ -218,7 +241,9 @@ export class ApiClient {
       client_type: 'harmony',
       device_id: cfg.clientId,
     };
-    return this.request<LoginResp>(http.RequestMethod.POST, '/api/login', payload, 15000, false);
+    const res = await this.request<LoginResp>(http.RequestMethod.POST, '/api/login', payload, 15000, false);
+    this.handlingUnauthorized = false;
+    return res;
   }
 
   async logout(): Promise<void> {
@@ -341,7 +366,11 @@ export class ApiClient {
 
   async downloadPreviewToCache(assetId: string, cacheDir: string): Promise<string> {
     const cfg = AppConfig.getInstance();
-    const cachePath = `${cacheDir}/prev_${assetId}.jpg`;
+    const safeId = assetId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (safeId.length === 0 || /^_+$/.test(safeId)) {
+      throw new ApiError(400, '非法资产 ID');
+    }
+    const cachePath = `${cacheDir}/prev_${safeId}.jpg`;
     try {
       if (fs.accessSync(cachePath)) {
         return cachePath;
@@ -368,6 +397,10 @@ export class ApiClient {
         readTimeout: 30000,
       };
       const resp = await req.request(url, opts);
+      if (resp.responseCode === 401) {
+        await this.handleUnauthorized();
+        throw new ApiError(401, '登录已过期，请重新登录');
+      }
       if (resp.responseCode >= 400) {
         throw new ApiError(resp.responseCode, `预览下载失败 (${resp.responseCode})`);
       }
@@ -375,15 +408,75 @@ export class ApiClient {
         throw new ApiError(500, '预览数据格式异常');
       }
       const data: ArrayBuffer = resp.result;
-      const f = fs.openSync(cachePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
-      try {
-        fs.writeSync(f.fd, data);
-      } finally {
-        fs.closeSync(f);
+      if (data.byteLength <= 0) {
+        throw new ApiError(500, '预览数据为空');
       }
+      const tmpPath = `${cachePath}.tmp`;
+      try {
+        const f = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+        try {
+          fs.writeSync(f.fd, data);
+        } finally {
+          fs.closeSync(f);
+        }
+        fs.renameSync(tmpPath, cachePath);
+      } catch (e) {
+        try {
+          if (fs.accessSync(tmpPath)) {
+            fs.unlinkSync(tmpPath);
+          }
+        } catch {
+          // 清理临时文件失败忽略
+        }
+        throw e;
+      }
+      this.prunePreviewCache(cacheDir, 80);
       return cachePath;
     } finally {
       req.destroy();
+    }
+  }
+
+  private prunePreviewCache(cacheDir: string, maxCount: number): void {
+    try {
+      const names = fs.listFileSync(cacheDir);
+      const previews: string[] = [];
+      for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        if (name.startsWith('prev_') && name.endsWith('.jpg')) {
+          previews.push(name);
+        }
+      }
+      if (previews.length <= maxCount) {
+        return;
+      }
+      const times: Map<string, number> = new Map<string, number>();
+      for (let i = 0; i < previews.length; i++) {
+        const full = `${cacheDir}/${previews[i]}`;
+        try {
+          const st = fs.statSync(full);
+          times.set(previews[i], st.mtime);
+        } catch {
+          times.set(previews[i], 0);
+        }
+      }
+      previews.sort((a: string, b: string) => {
+        const ta = times.get(a);
+        const tb = times.get(b);
+        const va = ta !== undefined ? ta : 0;
+        const vb = tb !== undefined ? tb : 0;
+        return va - vb;
+      });
+      const removeCount = previews.length - maxCount;
+      for (let i = 0; i < removeCount; i++) {
+        try {
+          fs.unlinkSync(`${cacheDir}/${previews[i]}`);
+        } catch {
+          // 忽略单个文件删除失败
+        }
+      }
+    } catch {
+      // 缓存淘汰失败不影响主流程
     }
   }
 

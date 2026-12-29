@@ -18,6 +18,7 @@ export class OfflineQueue {
   private queueDir: string = '';
   private indexFile: string = '';
   private items: OfflineDraft[] = [];
+  private flushing: boolean = false;
 
   static getInstance(): OfflineQueue {
     if (OfflineQueue.instance === null) {
@@ -58,12 +59,14 @@ export class OfflineQueue {
   }
 
   private saveIndex(): void {
-    const f = fs.openSync(this.indexFile, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+    const tmpPath = `${this.indexFile}.tmp`;
+    const f = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
     try {
       fs.writeSync(f.fd, JSON.stringify(this.items));
     } finally {
       fs.closeSync(f);
     }
+    fs.renameSync(tmpPath, this.indexFile);
   }
 
   list(): OfflineDraft[] {
@@ -161,18 +164,67 @@ export class OfflineQueue {
     return `${this.queueDir}/photo_${Date.now()}_${id}${ext}`;
   }
 
+  private removeCurrentById(id: string): void {
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].id === id) {
+        this.items.splice(i, 1);
+        break;
+      }
+    }
+    this.saveIndex();
+  }
+
+  private updateCurrentError(id: string, message: string): void {
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].id === id) {
+        this.items[i].lastError = message;
+        break;
+      }
+    }
+    this.saveIndex();
+  }
+
   async flushAll(): Promise<FlushResult> {
+    if (this.flushing) {
+      return { sent: 0, failed: 0, remaining: this.items.length };
+    }
+    this.flushing = true;
     const api = ApiClient.getInstance();
-    const keep: OfflineDraft[] = [];
+    const snapshot = this.items.slice();
     let sent = 0;
     let failed = 0;
 
-    for (let i = 0; i < this.items.length; i++) {
-      const it = this.items[i];
-      try {
+    try {
+      for (let i = 0; i < snapshot.length; i++) {
+        const it = snapshot[i];
         if (it.kind === 'note') {
-          await api.uploadInboxText(it.unitId, it.content);
-        } else if (it.kind === 'photo' && it.filePath.length > 0 && fs.accessSync(it.filePath)) {
+          try {
+            await api.uploadInboxText(it.unitId, it.content);
+            this.removeCurrentById(it.id);
+            sent += 1;
+          } catch (e) {
+            const err = e as Error;
+            this.updateCurrentError(it.id, err.message ? err.message : '网络异常');
+            failed += 1;
+          }
+          continue;
+        }
+
+        let photoExists = false;
+        if (it.filePath.length > 0) {
+          try {
+            photoExists = fs.accessSync(it.filePath);
+          } catch {
+            photoExists = false;
+          }
+        }
+        if (!photoExists) {
+          this.updateCurrentError(it.id, '本地照片文件已丢失，请删除后重拍');
+          failed += 1;
+          continue;
+        }
+
+        try {
           const mime = it.mimeType.length > 0 ? it.mimeType : 'image/jpeg';
           await api.uploadInboxFile(it.unitId, it.fileName, it.filePath, mime);
           try {
@@ -180,18 +232,17 @@ export class OfflineQueue {
           } catch {
             // 清理临时缓存失败不影响结果
           }
+          this.removeCurrentById(it.id);
+          sent += 1;
+        } catch (e) {
+          const err = e as Error;
+          this.updateCurrentError(it.id, err.message ? err.message : '网络异常');
+          failed += 1;
         }
-        sent += 1;
-      } catch (e) {
-        failed += 1;
-        const err = e as Error;
-        it.lastError = err.message ? err.message : '网络异常';
-        keep.push(it);
       }
+    } finally {
+      this.flushing = false;
     }
-
-    this.items = keep;
-    this.saveIndex();
-    return { sent, failed, remaining: keep.length };
+    return { sent, failed, remaining: this.items.length };
   }
 }

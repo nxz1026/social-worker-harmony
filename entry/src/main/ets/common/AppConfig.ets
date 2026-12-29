@@ -108,11 +108,21 @@ export class AppConfig {
     this.username = '';
     this.realName = '';
     this.role = '';
+    this.lastProjectId = '';
+    this.lastProjectName = '';
+    this.lastUnitId = '';
+    this.lastUnitTitle = '';
+    this.lastActiveAt = 0;
     if (this.prefs !== null) {
       await this.prefs.put('token', '');
       await this.prefs.put('username', '');
       await this.prefs.put('realName', '');
       await this.prefs.put('role', '');
+      await this.prefs.put('lastProjectId', '');
+      await this.prefs.put('lastProjectName', '');
+      await this.prefs.put('lastUnitId', '');
+      await this.prefs.put('lastUnitTitle', '');
+      await this.prefs.put('lastActiveAt', 0);
       await this.prefs.flush();
     }
   }

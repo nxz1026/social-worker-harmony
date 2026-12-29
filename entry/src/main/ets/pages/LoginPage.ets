@@ -25,6 +25,10 @@ struct LoginPage {
       const cfg = AppConfig.getInstance();
       await cfg.setBaseUrl(this.serverUrl);
       const res = await ApiClient.getInstance().login(u, p);
+      if (!res.token || res.token.length === 0) {
+        this.errMsg = '登录响应缺少会话凭证，请重试';
+        return;
+      }
       await cfg.saveSession(res.token, res.username, res.role);
       promptAction.showToast({ message: '登录成功（30 天免重复登录）' });
       router.replaceUrl({ url: 'pages/Index' });

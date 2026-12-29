@@ -3,7 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { ApiClient } from '../common/ApiClient';
+import { ApiClient, ApiError } from '../common/ApiClient';
 import { AppConfig } from '../common/AppConfig';
 import { OfflineQueue } from '../common/OfflineQueue';
 import { VoiceService } from '../common/VoiceService';
@@ -41,7 +41,6 @@ export struct FieldTab {
   @State workspace: UnitWorkspace | null = null;
   @State audit: AuditReport | null = null;
   @State lastReceipts: InboxItem[] = [];
-  @State lastUploadedIds: string[] = [];
   @State previewPaths: Map<string, string> = new Map();
   @State expenseTags: string[] = [];
 
@@ -57,8 +56,15 @@ export struct FieldTab {
   @State factQuestionnaireCount: string = '';
 
   private lastLoadedUnitId: string = '';
+  private loadSeq: number = 0;
+  private cachedCacheDir: string = '';
+  private hostContext: common.Context | null = null;
+  private voiceBaseText: string = '';
 
   aboutToAppear(): void {
+    const ctx = getContext(this) as common.Context;
+    this.hostContext = ctx;
+    this.cachedCacheDir = ctx.cacheDir;
     this.staleContext = AppConfig.getInstance().isContextStale();
     this.refreshOffline();
     this.loadProjects();
@@ -67,12 +73,22 @@ export struct FieldTab {
     }
   }
 
+  aboutToDisappear(): void {
+    if (this.listening) {
+      this.listening = false;
+      VoiceService.getInstance().stop().catch(() => {});
+    }
+  }
+
   private onActiveUnitChanged(): void {
     if (this.activeUnitId.length > 0 && this.activeUnitId !== this.lastLoadedUnitId) {
       this.lastReceipts = [];
-      this.lastUploadedIds = [];
       this.loadUnitWorkspace(this.activeUnitId);
     }
+  }
+
+  private isAuthError(e: Object): boolean {
+    return (e instanceof ApiError) && e.status === 401;
   }
 
   private refreshOffline(): void {
@@ -95,24 +111,27 @@ export struct FieldTab {
 
   private async loadProjects(): Promise<void> {
     try {
-      this.projects = await ApiClient.getInstance().listProjects();
+      const list = await ApiClient.getInstance().listProjects();
+      this.projects = Array.isArray(list) ? list : [];
       if (this.activeProjectId.length > 0) {
-        this.units = await ApiClient.getInstance().listUnits(this.activeProjectId);
+        const ulist = await ApiClient.getInstance().listUnits(this.activeProjectId);
+        this.units = Array.isArray(ulist) ? ulist : [];
       } else if (this.projects.length > 0) {
         const first = this.projects[0];
         this.activeProjectId = first.id;
         this.activeProjectName = first.short_name || first.name;
-        this.units = await ApiClient.getInstance().listUnits(first.id);
+        const ulist = await ApiClient.getInstance().listUnits(first.id);
+        this.units = Array.isArray(ulist) ? ulist : [];
         if (this.units.length > 0) {
           const u = this.units[0];
-          this.activeUnitId = u.id;
           this.activeUnitTitle = u.title;
           await AppConfig.getInstance().setActiveContext(
             this.activeProjectId,
             this.activeProjectName,
-            this.activeUnitId,
-            this.activeUnitTitle
+            u.id,
+            u.title
           );
+          this.activeUnitId = u.id;
         }
       }
     } catch {
@@ -125,30 +144,37 @@ export struct FieldTab {
     this.activeProjectName = p.short_name || p.name;
     this.activeUnitId = '';
     this.activeUnitTitle = '';
+    this.lastLoadedUnitId = '';
+    this.loadSeq += 1;
     this.workspace = null;
     this.audit = null;
     this.expenseTags = [];
+    this.lastReceipts = [];
     try {
-      this.units = await ApiClient.getInstance().listUnits(p.id);
+      const ulist = await ApiClient.getInstance().listUnits(p.id);
+      this.units = Array.isArray(ulist) ? ulist : [];
     } catch {
       this.units = [];
     }
   }
 
   private async selectUnit(u: ServiceUnit): Promise<void> {
-    this.activeUnitId = u.id;
-    this.activeUnitTitle = u.title;
     this.showPicker = false;
     this.lastReceipts = [];
-    this.lastUploadedIds = [];
+    this.activeUnitTitle = u.title;
+    this.staleContext = false;
     await AppConfig.getInstance().setActiveContext(
       this.activeProjectId,
       this.activeProjectName,
-      this.activeUnitId,
-      this.activeUnitTitle
+      u.id,
+      u.title
     );
-    this.staleContext = false;
-    await this.loadUnitWorkspace(u.id);
+    if (this.activeUnitId === u.id) {
+      await this.loadUnitWorkspace(u.id);
+    } else {
+      // @Watch('onActiveUnitChanged') 将自动触发唯一一次 loadUnitWorkspace
+      this.activeUnitId = u.id;
+    }
     promptAction.showToast({ message: `已切换至：${u.title}` });
   }
 
@@ -163,11 +189,15 @@ export struct FieldTab {
       const created = await ApiClient.getInstance().createUnit(this.activeProjectId, title, 'activity');
       this.newUnitTitle = '';
       this.showNewUnit = false;
-      this.units = await ApiClient.getInstance().listUnits(this.activeProjectId);
+      const ulist = await ApiClient.getInstance().listUnits(this.activeProjectId);
+      this.units = Array.isArray(ulist) ? ulist : [];
       if (created !== null) {
         await this.selectUnit(created);
       }
     } catch (e) {
+      if (this.isAuthError(e as Object)) {
+        return;
+      }
       const err = e as Error;
       promptAction.showToast({ message: `新建活动失败：${err.message}` });
     } finally {
@@ -177,6 +207,9 @@ export struct FieldTab {
 
   private syncFactsFromWorkspace(ws: UnitWorkspace): void {
     const f = ws.facts;
+    if (!f) {
+      return;
+    }
     this.factDate = f.occurred_date || '';
     this.factLocation = f.location || '';
     this.factActualCount = f.actual_count !== undefined && f.actual_count !== null ? `${f.actual_count}` : '';
@@ -186,8 +219,9 @@ export struct FieldTab {
 
   private extractTags(ws: UnitWorkspace): string[] {
     const out: string[] = [];
-    for (let i = 0; i < ws.expenses.length; i++) {
-      const exp = ws.expenses[i];
+    const exps = Array.isArray(ws.expenses) ? ws.expenses : [];
+    for (let i = 0; i < exps.length; i++) {
+      const exp = exps[i];
       if (!exp.is_consumable && exp.item_name && exp.item_name.trim().length > 0) {
         const name = exp.item_name.trim();
         if (out.indexOf(name) < 0) {
@@ -199,30 +233,28 @@ export struct FieldTab {
   }
 
   private async loadPhotoPreviews(assets: AssetItem[]): Promise<void> {
-    const ctx = getContext(this) as common.Context;
-    const cacheDir = ctx.cacheDir;
-    const nextMap = new Map<string, string>(this.previewPaths);
-    let changed = false;
+    if (this.cachedCacheDir.length === 0) {
+      return;
+    }
+    const cacheDir = this.cachedCacheDir;
     for (let i = 0; i < assets.length; i++) {
       const a = assets[i];
-      if (a.media_kind !== 'photo') {
+      if (!a || a.media_kind !== 'photo' || !a.id) {
         continue;
       }
-      if (nextMap.has(a.id)) {
+      if (this.previewPaths.has(a.id)) {
         continue;
       }
       try {
         const localPath = await ApiClient.getInstance().downloadPreviewToCache(a.id, cacheDir);
         if (localPath.length > 0) {
+          const nextMap = new Map<string, string>(this.previewPaths);
           nextMap.set(a.id, `file://${localPath}`);
-          changed = true;
+          this.previewPaths = nextMap;
         }
       } catch {
         // 单张缩略图失败不影响列表
       }
-    }
-    if (changed) {
-      this.previewPaths = nextMap;
     }
   }
 
@@ -231,50 +263,90 @@ export struct FieldTab {
       return;
     }
     this.lastLoadedUnitId = unitId;
+    const seq = this.loadSeq + 1;
+    this.loadSeq = seq;
     try {
       const ws = await ApiClient.getInstance().getUnitWorkspace(unitId);
+      // 丢弃过期慢响应，避免覆盖已切换的新活动
+      if (seq !== this.loadSeq || this.lastLoadedUnitId !== unitId) {
+        return;
+      }
       this.workspace = ws;
       this.audit = ws.audit ? ws.audit : null;
-      this.activeProjectId = ws.project.id;
-      this.activeProjectName = ws.project.short_name || ws.project.name;
-      this.activeUnitTitle = ws.unit.title;
+      if (ws.project && ws.project.id) {
+        this.activeProjectId = ws.project.id;
+        this.activeProjectName = ws.project.short_name || ws.project.name;
+      }
+      if (ws.unit && ws.unit.title) {
+        this.activeUnitTitle = ws.unit.title;
+      }
       this.expenseTags = this.extractTags(ws);
       this.syncFactsFromWorkspace(ws);
-      this.loadPhotoPreviews(ws.assets);
+      this.loadPhotoPreviews(Array.isArray(ws.assets) ? ws.assets : []);
     } catch {
       // 弱网下保留原视图，允许继续离线采集
     }
   }
 
   private copyUriToSandbox(uri: string): string {
-    const src = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    let src: fs.File | null = null;
+    let dst: fs.File | null = null;
     const destPath = OfflineQueue.getInstance().getSandboxPhotoPath('.jpg');
-    const dst = fs.openSync(destPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
     try {
+      src = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      dst = fs.openSync(destPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
       const buf = new ArrayBuffer(65536);
       let readLen = fs.readSync(src.fd, buf);
       while (readLen > 0) {
         fs.writeSync(dst.fd, buf, { length: readLen });
         readLen = fs.readSync(src.fd, buf);
       }
+      return destPath;
     } finally {
-      fs.closeSync(src);
-      fs.closeSync(dst);
+      if (src !== null) {
+        try {
+          fs.closeSync(src);
+        } catch {
+          // 忽略关闭异常
+        }
+      }
+      if (dst !== null) {
+        try {
+          fs.closeSync(dst);
+        } catch {
+          // 忽略关闭异常
+        }
+      }
     }
-    return destPath;
   }
 
-  private async handlePhotoUri(uri: string, index: number = 0): Promise<void> {
-    if (this.activeProjectId.length === 0 || this.activeUnitId.length === 0) {
+  private async handlePhotoUri(
+    uri: string,
+    index: number,
+    reloadAfter: boolean = true
+  ): Promise<boolean> {
+    // 入口快照目标活动，防弱网上传期间切换活动导致串台
+    const targetProjectId = this.activeProjectId;
+    const targetProjectName = this.activeProjectName;
+    const targetUnitId = this.activeUnitId;
+    const targetUnitTitle = this.activeUnitTitle;
+    if (targetProjectId.length === 0 || targetUnitId.length === 0) {
       promptAction.showToast({ message: '请先选择项目和活动' });
       this.showPicker = true;
-      return;
+      return false;
     }
-    const sandboxPath = this.copyUriToSandbox(uri);
+    let sandboxPath = '';
+    try {
+      sandboxPath = this.copyUriToSandbox(uri);
+    } catch (e) {
+      const err = e as Error;
+      promptAction.showToast({ message: `读取照片失败：${err.message}` });
+      return false;
+    }
     const fileName = `harmony_${Date.now()}_${index}.jpg`;
     try {
       const resp = await ApiClient.getInstance().uploadInboxFile(
-        this.activeUnitId,
+        targetUnitId,
         fileName,
         sandboxPath,
         'image/jpeg'
@@ -284,28 +356,32 @@ export struct FieldTab {
       } catch {
         // 清理临时文件失败不影响上传结果
       }
-      const newItems = resp.items || [];
-      this.lastReceipts = newItems.concat(this.lastReceipts).slice(0, 8);
-      const newIds: string[] = this.lastUploadedIds.slice();
-      for (let i = 0; i < newItems.length; i++) {
-        const aid = newItems[i].asset_id;
-        if (aid && aid.length > 0 && newIds.indexOf(aid) < 0) {
-          newIds.push(aid);
+      if (targetUnitId === this.activeUnitId) {
+        const newItems = Array.isArray(resp.items) ? resp.items : [];
+        this.lastReceipts = newItems.concat(this.lastReceipts).slice(0, 8);
+        if (resp.audit) {
+          this.audit = resp.audit;
+        }
+        if (reloadAfter) {
+          await this.loadUnitWorkspace(targetUnitId);
         }
       }
-      this.lastUploadedIds = newIds;
-      if (resp.audit) {
-        this.audit = resp.audit;
-      }
-      await this.loadUnitWorkspace(this.activeUnitId);
-      promptAction.showToast({ message: '照片已上传并自动分拣' });
+      return true;
     } catch (e) {
+      if (this.isAuthError(e as Object)) {
+        try {
+          fs.unlinkSync(sandboxPath);
+        } catch {
+          // ignore
+        }
+        return false;
+      }
       const err = e as Error;
       OfflineQueue.getInstance().enqueuePhoto(
-        this.activeProjectId,
-        this.activeProjectName,
-        this.activeUnitId,
-        this.activeUnitTitle,
+        targetProjectId,
+        targetProjectName,
+        targetUnitId,
+        targetUnitTitle,
         sandboxPath,
         fileName,
         'image/jpeg',
@@ -313,52 +389,93 @@ export struct FieldTab {
       );
       this.refreshOffline();
       this.offlineExpanded = true;
-      promptAction.showToast({ message: '网络不佳，已存入离线队列稍后可一键续传' });
+      return false;
     }
   }
 
   private async takePhoto(): Promise<void> {
-    const ctx = getContext(this) as common.Context;
+    if (this.busy) {
+      return;
+    }
+    const ctx = this.hostContext ? this.hostContext : (getContext(this) as common.Context);
+    this.busy = true;
     try {
       const profile: cameraPicker.PickerProfile = {
         cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK,
       };
       const res = await cameraPicker.pick(ctx, [cameraPicker.PickerMediaType.PHOTO], profile);
       if (res && res.resultUri && res.resultUri.length > 0) {
-        await this.handlePhotoUri(res.resultUri, 0);
+        const ok = await this.handlePhotoUri(res.resultUri, 0, true);
+        promptAction.showToast({
+          message: ok ? '照片已上传并自动分拣' : '网络不佳，已存入离线队列稍后可一键续传',
+        });
       }
     } catch (e) {
       const err = e as Error;
       promptAction.showToast({ message: `拍照取消或失败：${err.message}` });
+    } finally {
+      this.busy = false;
     }
   }
 
   private async pickAlbumPhotos(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
     try {
       const picker = new photoAccessHelper.PhotoViewPicker();
       const opts = new photoAccessHelper.PhotoSelectOptions();
       opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
       opts.maxSelectNumber = 9;
       const res = await picker.select(opts);
-      const uris = res.photoUris || [];
-      for (let i = 0; i < uris.length; i++) {
-        await this.handlePhotoUri(uris[i], i);
+      const uris = Array.isArray(res.photoUris) ? res.photoUris : [];
+      if (uris.length === 0) {
+        return;
       }
+      const targetUnitId = this.activeUnitId;
+      let okCount = 0;
+      for (let i = 0; i < uris.length; i++) {
+        const ok = await this.handlePhotoUri(uris[i], i, false);
+        if (ok) {
+          okCount += 1;
+        }
+      }
+      if (okCount > 0 && targetUnitId === this.activeUnitId) {
+        await this.loadUnitWorkspace(targetUnitId);
+      }
+      const queuedCount = uris.length - okCount;
+      promptAction.showToast({
+        message: queuedCount > 0
+          ? `已上传 ${okCount} 张，${queuedCount} 张已转离线/跳过`
+          : `已上传并分拣 ${okCount} 张照片`,
+      });
     } catch (e) {
       const err = e as Error;
       promptAction.showToast({ message: `选图取消或失败：${err.message}` });
+    } finally {
+      this.busy = false;
     }
   }
 
   private hasTag(asset: AssetItem, tag: string): boolean {
-    if (!asset.extracted_meta || !asset.extracted_meta.matched_items) {
+    if (!asset.extracted_meta || !Array.isArray(asset.extracted_meta.matched_items)) {
       return false;
     }
     return asset.extracted_meta.matched_items.indexOf(tag) >= 0;
   }
 
+  private assetKey(ph: AssetItem): string {
+    const tags = (ph.extracted_meta && Array.isArray(ph.extracted_meta.matched_items))
+      ? ph.extracted_meta.matched_items.join(',')
+      : '';
+    const ck = (ph.extracted_meta && ph.extracted_meta.collection_key) ? ph.extracted_meta.collection_key : '';
+    const hasPrev = this.previewPaths.has(ph.id) ? '1' : '0';
+    return `${ph.id}_${ck}_${tags}_${hasPrev}`;
+  }
+
   private async toggleAssetTag(asset: AssetItem, tag: string): Promise<void> {
-    const current: string[] = (asset.extracted_meta && asset.extracted_meta.matched_items)
+    const current: string[] = (asset.extracted_meta && Array.isArray(asset.extracted_meta.matched_items))
       ? asset.extracted_meta.matched_items.slice()
       : [];
     const idx = current.indexOf(tag);
@@ -372,15 +489,19 @@ export struct FieldTab {
       await this.loadUnitWorkspace(this.activeUnitId);
       promptAction.showToast({ message: '已更新物资标签' });
     } catch (e) {
+      if (this.isAuthError(e as Object)) {
+        return;
+      }
       const err = e as Error;
       promptAction.showToast({ message: `更新失败：${err.message}` });
     }
   }
 
   private async removeAsset(asset: AssetItem): Promise<void> {
-    if (this.activeUnitId.length === 0) {
+    if (this.busy || this.activeUnitId.length === 0) {
       return;
     }
+    this.busy = true;
     try {
       const res = await ApiClient.getInstance().deleteUnitAsset(this.activeUnitId, asset.id);
       if (res.audit) {
@@ -389,8 +510,13 @@ export struct FieldTab {
       await this.loadUnitWorkspace(this.activeUnitId);
       promptAction.showToast({ message: '已从本活动移除' });
     } catch (e) {
+      if (this.isAuthError(e as Object)) {
+        return;
+      }
       const err = e as Error;
       promptAction.showToast({ message: `移除失败：${err.message}` });
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -399,34 +525,45 @@ export struct FieldTab {
     if (content.length === 0) {
       return;
     }
-    if (this.activeProjectId.length === 0 || this.activeUnitId.length === 0) {
+    const targetProjectId = this.activeProjectId;
+    const targetProjectName = this.activeProjectName;
+    const targetUnitId = this.activeUnitId;
+    const targetUnitTitle = this.activeUnitTitle;
+    if (targetProjectId.length === 0 || targetUnitId.length === 0) {
       promptAction.showToast({ message: '请先选择项目和活动' });
       this.showPicker = true;
       return;
     }
     this.busy = true;
     try {
-      const resp = await ApiClient.getInstance().uploadInboxText(this.activeUnitId, content);
+      const resp = await ApiClient.getInstance().uploadInboxText(targetUnitId, content);
       this.noteText = '';
-      if (resp.audit) {
-        this.audit = resp.audit;
+      this.voiceBaseText = '';
+      if (targetUnitId === this.activeUnitId) {
+        if (resp.audit) {
+          this.audit = resp.audit;
+        }
+        if (Array.isArray(resp.items) && resp.items.length > 0) {
+          this.lastReceipts = resp.items.concat(this.lastReceipts).slice(0, 8);
+        }
+        await this.loadUnitWorkspace(targetUnitId);
       }
-      if (resp.items && resp.items.length > 0) {
-        this.lastReceipts = resp.items.concat(this.lastReceipts).slice(0, 8);
-      }
-      await this.loadUnitWorkspace(this.activeUnitId);
       promptAction.showToast({ message: '现场速记已入账' });
     } catch (e) {
+      if (this.isAuthError(e as Object)) {
+        return;
+      }
       const err = e as Error;
       OfflineQueue.getInstance().enqueueNote(
-        this.activeProjectId,
-        this.activeProjectName,
-        this.activeUnitId,
-        this.activeUnitTitle,
+        targetProjectId,
+        targetProjectName,
+        targetUnitId,
+        targetUnitTitle,
         content,
         err.message
       );
       this.noteText = '';
+      this.voiceBaseText = '';
       this.refreshOffline();
       this.offlineExpanded = true;
       promptAction.showToast({ message: '已暂存离线队列，恢复网络后点续传' });
@@ -436,19 +573,42 @@ export struct FieldTab {
   }
 
   private async toggleVoiceNote(): Promise<void> {
-    const ctx = getContext(this) as common.Context;
+    const ctx = this.hostContext ? this.hostContext : (getContext(this) as common.Context);
     const vs = VoiceService.getInstance();
     if (!this.listening) {
+      this.voiceBaseText = this.noteText.trim();
       this.listening = true;
-      await vs.start(ctx, (partial: string) => {
-        this.noteText = partial;
-      });
+      try {
+        await vs.start(
+          ctx,
+          (partial: string) => {
+            if (!this.listening) {
+              return;
+            }
+            const cleaned = partial.trim();
+            this.noteText = this.voiceBaseText.length > 0 && cleaned.length > 0
+              ? `${this.voiceBaseText}\n${cleaned}`
+              : (cleaned.length > 0 ? cleaned : this.voiceBaseText);
+          },
+          (msg: string) => {
+            this.listening = false;
+            promptAction.showToast({ message: `语音异常：${msg}` });
+          }
+        );
+      } catch (e) {
+        this.listening = false;
+        const err = e as Error;
+        promptAction.showToast({ message: `无法启动语音：${err.message}` });
+      }
     } else {
       this.listening = false;
       try {
         const res = await vs.stop();
-        if (res.text.length > 0) {
-          this.noteText = this.noteText.length > 0 ? `${this.noteText}\n${res.text}` : res.text;
+        const finalText = res.text.trim();
+        if (finalText.length > 0) {
+          this.noteText = this.voiceBaseText.length > 0
+            ? `${this.voiceBaseText}\n${finalText}`
+            : finalText;
         }
       } catch (e) {
         const err = e as Error;
@@ -487,6 +647,9 @@ export struct FieldTab {
       await this.loadUnitWorkspace(this.activeUnitId);
       promptAction.showToast({ message: '现场信息已保存' });
     } catch (e) {
+      if (this.isAuthError(e as Object)) {
+        return;
+      }
       const err = e as Error;
       promptAction.showToast({ message: `保存失败：${err.message}` });
     } finally {
@@ -495,6 +658,9 @@ export struct FieldTab {
   }
 
   private async flushQueue(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
     this.busy = true;
     try {
       const res = await OfflineQueue.getInstance().flushAll();
@@ -533,14 +699,22 @@ export struct FieldTab {
     return '文档';
   }
 
+  private redLights(): AuditFinding[] {
+    return (this.audit && Array.isArray(this.audit.red_lights)) ? this.audit.red_lights : [];
+  }
+
+  private amberLights(): AuditFinding[] {
+    return (this.audit && Array.isArray(this.audit.amber_lights)) ? this.audit.amber_lights : [];
+  }
+
   private photoAssets(): AssetItem[] {
-    if (!this.workspace) {
+    if (!this.workspace || !Array.isArray(this.workspace.assets)) {
       return [];
     }
     const out: AssetItem[] = [];
     for (let i = 0; i < this.workspace.assets.length; i++) {
       const a = this.workspace.assets[i];
-      if (a.media_kind === 'photo') {
+      if (a && a.media_kind === 'photo') {
         out.push(a);
       }
     }
@@ -565,7 +739,7 @@ export struct FieldTab {
   }
 
   private recentNotes(): UnitNote[] {
-    if (!this.workspace) {
+    if (!this.workspace || !Array.isArray(this.workspace.notes)) {
       return [];
     }
     return this.workspace.notes.slice(0, 8);
@@ -673,7 +847,7 @@ export struct FieldTab {
                 .padding(8)
                 .backgroundColor('#FFFFFF')
                 .borderRadius(8)
-              }, (d: OfflineDraft) => d.id)
+              }, (d: OfflineDraft) => `${d.id}_${d.lastError}`)
             }
           }
           .width('100%')
@@ -732,7 +906,7 @@ export struct FieldTab {
                     .onClick(() => {
                       this.selectProject(p);
                     })
-                }, (p: ProjectSummary) => p.id)
+                }, (p: ProjectSummary) => `${p.id}_${this.activeProjectId === p.id ? '1' : '0'}`)
               }
 
               Row() {
@@ -785,7 +959,7 @@ export struct FieldTab {
                   .onClick(() => {
                     this.selectUnit(u);
                   })
-              }, (u: ServiceUnit) => u.id)
+              }, (u: ServiceUnit) => `${u.id}_${u.title}_${u.occurred_date || ''}_${this.activeUnitId === u.id ? '1' : '0'}`)
             }
             .width('100%')
             .padding({ top: 6 })
@@ -798,17 +972,17 @@ export struct FieldTab {
         .borderRadius(14)
 
         // 4. 红黄灯即时体检条
-        if (this.audit && this.audit.red_lights.length > 0) {
+        if (this.redLights().length > 0) {
           Column({ space: 6 }) {
-            Text(`🔴 红灯提醒（${this.audit.red_lights.length} 项 · 建议现场处理）`)
+            Text(`🔴 红灯提醒（${this.redLights().length} 项 · 建议现场处理）`)
               .fontSize(13)
               .fontWeight(FontWeight.Bold)
               .fontColor('#BC434D')
-            ForEach(this.audit.red_lights, (f: AuditFinding) => {
+            ForEach(this.redLights(), (f: AuditFinding, idx: number) => {
               Text(`${f.title}：${f.detail}`)
                 .fontSize(12)
                 .fontColor('#222926')
-            })
+            }, (f: AuditFinding, idx: number) => `r_${idx}_${f.rule_code}_${f.fingerprint || ''}`)
           }
           .width('100%')
           .padding(12)
@@ -817,17 +991,17 @@ export struct FieldTab {
           .alignItems(HorizontalAlign.Start)
         }
 
-        if (this.audit && this.audit.amber_lights.length > 0) {
+        if (this.amberLights().length > 0) {
           Column({ space: 6 }) {
-            Text(`🟡 物资/材料提醒（${this.audit.amber_lights.length} 项）`)
+            Text(`🟡 物资/材料提醒（${this.amberLights().length} 项）`)
               .fontSize(13)
               .fontWeight(FontWeight.Bold)
               .fontColor('#A46418')
-            ForEach(this.audit.amber_lights, (f: AuditFinding) => {
+            ForEach(this.amberLights(), (f: AuditFinding, idx: number) => {
               Text(`${f.title}：${f.detail}`)
                 .fontSize(12)
                 .fontColor('#222926')
-            })
+            }, (f: AuditFinding, idx: number) => `a_${idx}_${f.rule_code}_${f.fingerprint || ''}`)
           }
           .width('100%')
           .padding(12)
@@ -838,7 +1012,7 @@ export struct FieldTab {
 
         // 5. 双大按钮采集区
         Row({ space: 10 }) {
-          Button('📷 现场拍照')
+          Button(this.busy ? '处理中…' : '📷 现场拍照')
             .layoutWeight(1)
             .height(68)
             .fontSize(16)
@@ -846,6 +1020,7 @@ export struct FieldTab {
             .backgroundColor('#2F7D6D')
             .fontColor('#FFFFFF')
             .borderRadius(14)
+            .enabled(!this.busy)
             .onClick(() => {
               this.takePhoto();
             })
@@ -858,6 +1033,7 @@ export struct FieldTab {
             .backgroundColor('#ECF7F2')
             .fontColor('#2F7D6D')
             .borderRadius(14)
+            .enabled(!this.busy)
             .onClick(() => {
               this.pickAlbumPhotos();
             })
@@ -878,7 +1054,6 @@ export struct FieldTab {
                 .fontColor('#2F7D6D')
                 .onClick(() => {
                   this.lastReceipts = [];
-                  this.lastUploadedIds = [];
                 })
             }
             .width('100%')
@@ -898,7 +1073,7 @@ export struct FieldTab {
                   .maxLines(1)
               }
               .width('100%')
-            }, (it: InboxItem) => it.id)
+            }, (it: InboxItem) => `${it.id}_${it.detected_kind}`)
           }
           .width('100%')
           .padding(12)
@@ -1114,7 +1289,7 @@ export struct FieldTab {
                             .onClick(() => {
                               this.toggleAssetTag(ph, tag);
                             })
-                        })
+                        }, (tag: string) => `${ph.id}_${tag}_${this.hasTag(ph, tag) ? '1' : '0'}`)
                       }
                     }
                   }
@@ -1127,6 +1302,7 @@ export struct FieldTab {
                     .backgroundColor('#FDEEEE')
                     .fontColor('#BC434D')
                     .borderRadius(6)
+                    .enabled(!this.busy)
                     .onClick(() => {
                       this.removeAsset(ph);
                     })
@@ -1137,7 +1313,7 @@ export struct FieldTab {
               .padding(8)
               .backgroundColor('#F9F7F3')
               .borderRadius(10)
-            }, (ph: AssetItem) => ph.id)
+            }, (ph: AssetItem) => this.assetKey(ph))
 
             ForEach(this.recentNotes(), (n: UnitNote) => {
               Column({ space: 2 }) {

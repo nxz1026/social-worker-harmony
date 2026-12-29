@@ -22,7 +22,12 @@ export class TelemetryService {
   private sanitize(msg: string): string {
     return msg
       .replace(/x-token["']?\s*[:=]\s*["']?[^\s"',]+/gi, 'x-token=***')
-      .replace(/1[3-9]\d{9}/g, '1**********')
+      .replace(/authorization["']?\s*[:=]\s*["']?(?:bearer\s+)?[^\s"',]+/gi, 'authorization=***')
+      .replace(/\bbearer\s+[^\s"',]+/gi, 'bearer ***')
+      .replace(/password["']?\s*[:=]\s*["']?[^\s"',]+/gi, 'password=***')
+      .replace(/passwd["']?\s*[:=]\s*["']?[^\s"',]+/gi, 'passwd=***')
+      .replace(/\b\d{17}[\dXx]\b/g, '******************')
+      .replace(/(^|[^\d])(1[3-9]\d{9})(?!\d)/g, '$11**********')
       .substring(0, 400);
   }
 
@@ -51,22 +56,35 @@ export class TelemetryService {
     });
   }
 
-  startPolling(cb: (events: ClientEvent[]) => void, intervalMs: number = 30000): void {
-    this.stopPolling();
-    this.onEvents = cb;
-    this.pollTimer = setInterval(() => {
+  private scheduleNextPoll(intervalMs: number): void {
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = -1;
       ApiClient.getInstance().pollClientEvents().then((events) => {
         if (events.length > 0 && this.onEvents !== null) {
           this.onEvents(events);
         }
-      }).catch(() => {});
+        if (this.onEvents !== null) {
+          this.scheduleNextPoll(intervalMs);
+        }
+      }, () => {
+        if (this.onEvents !== null) {
+          this.scheduleNextPoll(intervalMs);
+        }
+      });
     }, intervalMs);
+  }
+
+  startPolling(cb: (events: ClientEvent[]) => void, intervalMs: number = 30000): void {
+    this.stopPolling();
+    this.onEvents = cb;
+    this.scheduleNextPoll(intervalMs);
   }
 
   stopPolling(): void {
     if (this.pollTimer !== -1) {
-      clearInterval(this.pollTimer);
+      clearTimeout(this.pollTimer);
       this.pollTimer = -1;
     }
+    this.onEvents = null;
   }
 }

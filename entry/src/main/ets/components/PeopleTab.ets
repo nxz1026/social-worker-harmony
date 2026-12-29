@@ -14,15 +14,26 @@ export struct PeopleTab {
   @State activePersonId: number = 0;
   @State visitNote: string = '';
   @State listening: boolean = false;
+  private voiceBaseText: string = '';
+  private hostContext: common.Context | null = null;
 
   aboutToAppear(): void {
+    this.hostContext = getContext(this) as common.Context;
     this.refresh();
+  }
+
+  aboutToDisappear(): void {
+    if (this.listening) {
+      this.listening = false;
+      VoiceService.getInstance().stop().catch(() => {});
+    }
   }
 
   private async refresh(): Promise<void> {
     this.loading = true;
     try {
-      this.items = await ApiClient.getInstance().listPeople(this.query, this.onlyDue);
+      const list = await ApiClient.getInstance().listPeople(this.query, this.onlyDue);
+      this.items = Array.isArray(list) ? list : [];
     } catch (e) {
       const err = e as Error;
       promptAction.showToast({ message: `加载居民失败：${err.message}` });
@@ -33,6 +44,10 @@ export struct PeopleTab {
 
   private async callPerson(p: PersonItem): Promise<void> {
     try {
+      if (!call.hasVoiceCapability()) {
+        promptAction.showToast({ message: '当前设备不支持语音拨号' });
+        return;
+      }
       const phone = await ApiClient.getInstance().revealPersonPhone(p.id);
       if (phone.length === 0) {
         promptAction.showToast({ message: '未登记电话号码' });
@@ -45,20 +60,55 @@ export struct PeopleTab {
     }
   }
 
+  private async stopVoiceSilently(): Promise<void> {
+    if (!this.listening) {
+      return;
+    }
+    this.listening = false;
+    try {
+      await VoiceService.getInstance().stop();
+    } catch {
+      // 切换居民或销毁时静默释放录音
+    }
+  }
+
   private async toggleVoiceNote(): Promise<void> {
-    const ctx = getContext(this) as common.Context;
+    const ctx = this.hostContext ? this.hostContext : (getContext(this) as common.Context);
     const vs = VoiceService.getInstance();
     if (!this.listening) {
+      this.voiceBaseText = this.visitNote.trim();
       this.listening = true;
-      await vs.start(ctx, (partial: string) => {
-        this.visitNote = partial;
-      });
+      try {
+        await vs.start(
+          ctx,
+          (partial: string) => {
+            if (!this.listening) {
+              return;
+            }
+            const cleaned = partial.trim();
+            this.visitNote = this.voiceBaseText.length > 0 && cleaned.length > 0
+              ? `${this.voiceBaseText}\n${cleaned}`
+              : (cleaned.length > 0 ? cleaned : this.voiceBaseText);
+          },
+          (msg: string) => {
+            this.listening = false;
+            promptAction.showToast({ message: `语音异常：${msg}` });
+          }
+        );
+      } catch (e) {
+        this.listening = false;
+        const err = e as Error;
+        promptAction.showToast({ message: `无法启动语音：${err.message}` });
+      }
     } else {
       this.listening = false;
       try {
         const res = await vs.stop();
-        if (res.text.length > 0) {
-          this.visitNote = this.visitNote.length > 0 ? `${this.visitNote}\n${res.text}` : res.text;
+        const finalText = res.text.trim();
+        if (finalText.length > 0) {
+          this.visitNote = this.voiceBaseText.length > 0
+            ? `${this.voiceBaseText}\n${finalText}`
+            : finalText;
         }
       } catch (e) {
         const err = e as Error;
@@ -68,6 +118,9 @@ export struct PeopleTab {
   }
 
   private async saveVisitNote(personId: number): Promise<void> {
+    if (this.listening) {
+      await this.stopVoiceSilently();
+    }
     const content = this.visitNote.trim();
     if (content.length === 0) {
       return;
@@ -75,12 +128,26 @@ export struct PeopleTab {
     try {
       await ApiClient.getInstance().addPersonNote(personId, content);
       this.visitNote = '';
+      this.voiceBaseText = '';
       this.activePersonId = 0;
       promptAction.showToast({ message: '走访记录已保存' });
       this.refresh();
     } catch (e) {
       const err = e as Error;
       promptAction.showToast({ message: `保存失败：${err.message}` });
+    }
+  }
+
+  private async toggleVisitEditor(personId: number): Promise<void> {
+    if (this.listening) {
+      await this.stopVoiceSilently();
+    }
+    if (this.activePersonId === personId) {
+      this.activePersonId = 0;
+    } else {
+      this.activePersonId = personId;
+      this.visitNote = '';
+      this.voiceBaseText = '';
     }
   }
 
@@ -185,12 +252,7 @@ export struct PeopleTab {
                       .fontColor('#FFFFFF')
                       .borderRadius(10)
                       .onClick(() => {
-                        if (this.activePersonId === p.id) {
-                          this.activePersonId = 0;
-                        } else {
-                          this.activePersonId = p.id;
-                          this.visitNote = '';
-                        }
+                        this.toggleVisitEditor(p.id);
                       })
                   }
                 }
@@ -243,7 +305,7 @@ export struct PeopleTab {
               .borderRadius(14)
               .alignItems(HorizontalAlign.Start)
             }
-          }, (p: PersonItem) => `${p.id}`)
+          }, (p: PersonItem) => `${p.id}_${p.name}_${p.address_building || ''}_${p.phone_masked || ''}_${p.next_follow_at || ''}`)
         }
         .layoutWeight(1)
         .padding({ left: 12, right: 12, bottom: 10 })

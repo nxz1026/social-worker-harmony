@@ -38,18 +38,19 @@ struct Index {
 
   aboutToDisappear(): void {
     TelemetryService.getInstance().stopPolling();
+    ApiClient.getInstance().setUnauthorizedHandler(null);
   }
 
   @Builder
-  tabLabel(title: string, idx: number, badge: number = 0) {
+  tabLabel(title: string, idx: number) {
     Column({ space: 2 }) {
       Row({ space: 4 }) {
         Text(title)
           .fontSize(14)
           .fontWeight(this.currentIndex === idx ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.currentIndex === idx ? '#2F7D6D' : '#6C726D')
-        if (badge > 0) {
-          Text(badge > 99 ? '99+' : `${badge}`)
+        if (idx === 0 && this.pendingCount > 0) {
+          Text(this.pendingCount > 99 ? '99+' : `${this.pendingCount}`)
             .fontSize(10)
             .fontColor('#FFFFFF')
             .backgroundColor('#BC434D')
@@ -78,7 +79,7 @@ struct Index {
           pendingCount: $pendingCount,
         })
       }
-      .tabBar(this.tabLabel('现场采', 0, this.pendingCount))
+      .tabBar(this.tabLabel('现场采', 0))
 
       TabContent() {
         DashboardTab({

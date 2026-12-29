@@ -2,7 +2,7 @@ import { router, promptAction } from '@kit.ArkUI';
 import { ApiClient } from '../common/ApiClient';
 import { AppConfig } from '../common/AppConfig';
 import { OfflineQueue } from '../common/OfflineQueue';
-import { DashboardData, DashboardTodo, ServiceUnit } from '../common/Models';
+import { DashboardData, DashboardTodo, ProjectSummary, ServiceUnit } from '../common/Models';
 
 @Component
 export struct DashboardTab {
@@ -15,6 +15,7 @@ export struct DashboardTab {
 
   @State dashboard: DashboardData = {};
   @State loading: boolean = false;
+  @State approvingUnitId: string = '';
 
   aboutToAppear(): void {
     this.refresh();
@@ -33,16 +34,38 @@ export struct DashboardTab {
     }
   }
 
+  private resolveProjectName(projectId: string, fallback: string): string {
+    if (fallback.length > 0) {
+      return fallback;
+    }
+    const list: ProjectSummary[] = Array.isArray(this.dashboard.projects) ? this.dashboard.projects : [];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p.id === projectId) {
+        return p.short_name || p.name;
+      }
+    }
+    if (this.activeProjectId === projectId && this.activeProjectName.length > 0) {
+      return this.activeProjectName;
+    }
+    return projectId;
+  }
+
   private async jumpToUnit(projectId: string, projectName: string, unitId: string, unitTitle: string): Promise<void> {
+    const resolvedName = this.resolveProjectName(projectId, projectName);
     this.activeProjectId = projectId;
-    this.activeProjectName = projectName;
+    this.activeProjectName = resolvedName;
     this.activeUnitId = unitId;
     this.activeUnitTitle = unitTitle;
-    await AppConfig.getInstance().setActiveContext(projectId, projectName, unitId, unitTitle);
+    await AppConfig.getInstance().setActiveContext(projectId, resolvedName, unitId, unitTitle);
     this.currentTabIndex = 0;
   }
 
   private async quickApprove(unitId: string): Promise<void> {
+    if (this.approvingUnitId.length > 0) {
+      return;
+    }
+    this.approvingUnitId = unitId;
     try {
       await ApiClient.getInstance().workflowApprove(unitId, '鸿蒙端审阅通过');
       promptAction.showToast({ message: '已通过' });
@@ -50,6 +73,8 @@ export struct DashboardTab {
     } catch (e) {
       const err = e as Error;
       promptAction.showToast({ message: `审批失败：${err.message}` });
+    } finally {
+      this.approvingUnitId = '';
     }
   }
 
@@ -75,6 +100,14 @@ export struct DashboardTab {
 
   private unitCount(): number {
     return this.dashboard.summary ? this.dashboard.summary.unit_count : 0;
+  }
+
+  private todoList(): DashboardTodo[] {
+    return Array.isArray(this.dashboard.todos) ? this.dashboard.todos : [];
+  }
+
+  private recentUnitList(): ServiceUnit[] {
+    return Array.isArray(this.dashboard.recent_units) ? this.dashboard.recent_units : [];
   }
 
   build() {
@@ -150,12 +183,12 @@ export struct DashboardTab {
             .fontWeight(FontWeight.Bold)
             .fontColor('#222926')
 
-          if (!this.dashboard.todos || this.dashboard.todos.length === 0) {
+          if (this.todoList().length === 0) {
             Text('暂无紧急待办，去「现场采」拍张照吧。')
               .fontSize(14)
               .fontColor('#6C726D')
           } else {
-            ForEach(this.dashboard.todos.slice(0, 12), (item: DashboardTodo, idx: number) => {
+            ForEach(this.todoList().slice(0, 12), (item: DashboardTodo, idx: number) => {
               Column({ space: 6 }) {
                 Row({ space: 8 }) {
                   Text(item.title)
@@ -191,12 +224,13 @@ export struct DashboardTab {
                       })
                   }
                   if (AppConfig.getInstance().role === 'admin' && item.kind === 'pending_review' && item.unit_id && item.unit_id.length > 0) {
-                    Button('一键通过')
+                    Button(this.approvingUnitId === item.unit_id ? '处理中…' : '一键通过')
                       .height(32)
                       .fontSize(12)
                       .backgroundColor('#2F7D6D')
                       .fontColor('#FFFFFF')
                       .borderRadius(8)
+                      .enabled(this.approvingUnitId.length === 0)
                       .onClick(() => {
                         this.quickApprove(item.unit_id);
                       })
@@ -209,7 +243,7 @@ export struct DashboardTab {
               .backgroundColor('#F3EFE8')
               .borderRadius(10)
               .alignItems(HorizontalAlign.Start)
-            }, (item: DashboardTodo, idx: number) => `${idx}_${item.unit_id}_${item.title}`)
+            }, (item: DashboardTodo, idx: number) => `${idx}_${item.unit_id}_${item.kind}_${item.title}_${item.detail}`)
           }
         }
         .width('100%')
@@ -218,14 +252,14 @@ export struct DashboardTab {
         .borderRadius(14)
         .alignItems(HorizontalAlign.Start)
 
-        if (this.dashboard.recent_units && this.dashboard.recent_units.length > 0) {
+        if (this.recentUnitList().length > 0) {
           Column({ space: 8 }) {
             Text('近期活动 · 快捷采集')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
               .fontColor('#222926')
 
-            ForEach(this.dashboard.recent_units.slice(0, 8), (u: ServiceUnit) => {
+            ForEach(this.recentUnitList().slice(0, 8), (u: ServiceUnit) => {
               Row({ space: 8 }) {
                 Column({ space: 2 }) {
                   Text(`${u.seq_no ? u.seq_no + ' · ' : ''}${u.title}`)
@@ -253,7 +287,7 @@ export struct DashboardTab {
               .onClick(() => {
                 this.jumpToUnit(u.project_id, '', u.id, u.title);
               })
-            }, (u: ServiceUnit) => u.id)
+            }, (u: ServiceUnit) => `${u.id}_${u.title}_${u.occurred_date || ''}_${u.workflow_stage || ''}`)
           }
           .width('100%')
           .padding(14)
